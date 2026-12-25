@@ -1,4 +1,4 @@
-﻿from app.models.user import User
+from app.models.user import User
 from app.models.patient import Patient
 from app.models.physiotherapist import Physiotherapist
 from app.models.patient_therapist_assignment import PatientTherapistAssignment
@@ -6,6 +6,7 @@ from app.models.exercise import Exercise
 from app.models.prescription import Prescription
 from app.models.rehab_session import RehabSession
 from app.models.rep_metric import RepMetric
+from app.models.connection_request import ConnectionRequest
 
 
 __all__ = [
@@ -17,4 +18,5 @@ __all__ = [
     "Prescription",
     "RehabSession",
     "RepMetric",
+    "ConnectionRequest",
 ]

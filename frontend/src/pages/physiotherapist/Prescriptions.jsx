@@ -12,16 +12,20 @@ import {
   Search,
   CalendarDays,
   Dumbbell,
+  Pencil,
+  Video,
 } from "lucide-react";
 
 import { getPhysiotherapistPatients } from "../../api/dashboard";
 import PageHeader from "../../components/common/PageHeader";
+import ExerciseVideo from "../../components/common/ExerciseVideo";
 import { getPhysiotherapistProfile } from "../../api/profile";
 import { getExercises } from "../../api/exercises";
 import {
   getPrescriptions,
   createPrescription,
 } from "../../api/prescriptions";
+import ExerciseForm from "./ExerciseForm";
 
 const navItems = [
   { name: "Dashboard", view: "physio-dashboard", icon: Activity },
@@ -78,6 +82,8 @@ export default function Prescriptions({ onLogout, onNavigate }) {
   const [successMessage, setSuccessMessage] = useState("");
 
   const [isAdding, setIsAdding] = useState(false);
+  const [exerciseFormMode, setExerciseFormMode] = useState(null);
+  const [expandedPrescriptionId, setExpandedPrescriptionId] = useState(null);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -86,7 +92,7 @@ export default function Prescriptions({ onLogout, onNavigate }) {
   const [sets, setSets] = useState("3");
   const [reps, setReps] = useState("12");
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (preferredExerciseId = null) => {
     try {
       const [
         patientResponse,
@@ -131,8 +137,20 @@ export default function Prescriptions({ onLogout, onNavigate }) {
         return patientList[0]?.patient_id || "";
       });
 
+      const targetExerciseId =
+        typeof preferredExerciseId === "string" ? preferredExerciseId : null;
+
       setExerciseId((current) => {
-        if (current && exerciseList.some((e) => e.id === current)) {
+        if (
+          targetExerciseId &&
+          exerciseList.some((e) => String(e.id) === String(targetExerciseId))
+        ) {
+          return targetExerciseId;
+        }
+        if (
+          current &&
+          exerciseList.some((e) => String(e.id) === String(current))
+        ) {
           return current;
         }
         return exerciseList[0]?.id || "";
@@ -186,6 +204,7 @@ export default function Prescriptions({ onLogout, onNavigate }) {
 
       return {
         ...prescription,
+        exercise: exercise || null,
         patientName: patient?.full_name || "Patient record unavailable",
         exerciseName: exercise?.name || "Exercise record unavailable",
       };
@@ -276,6 +295,17 @@ export default function Prescriptions({ onLogout, onNavigate }) {
     }
   };
 
+  const handleExerciseSaved = async (savedExercise, isEditing) => {
+    setExerciseFormMode(null);
+    setSubmitError("");
+    await loadData(savedExercise?.id ? String(savedExercise.id) : null);
+    setSuccessMessage(
+      isEditing
+        ? "Exercise description and video updated successfully."
+        : "Exercise added to the library. You can assign it below."
+    );
+  };
+
   const handleNavClick = (view) => {
     onNavigate?.(view);
   };
@@ -363,7 +393,7 @@ export default function Prescriptions({ onLogout, onNavigate }) {
                   </p>
                   <p className="text-xs mt-1">{error}</p>
                   <button
-                    onClick={loadData}
+                    onClick={() => loadData()}
                     className="text-xs font-bold underline mt-3"
                   >
                     Retry
@@ -387,24 +417,41 @@ export default function Prescriptions({ onLogout, onNavigate }) {
             )}
           </div>
 
-          {!isAdding && (
-            <button
-              onClick={() => {
-                setSubmitError("");
-                setIsAdding(true);
-              }}
-              disabled={
-                loading ||
-                !canCreatePrescription ||
-                patients.length === 0 ||
-                exercises.length === 0
-              }
-              className="bg-[#087F73] hover:bg-[#06655c] text-white text-xs font-bold px-5 py-3 rounded-xl transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Plus size={15} />
-              Add New Prescription
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {!isAdding && (
+              <button
+                onClick={() => {
+                  setSubmitError("");
+                  setSuccessMessage("");
+                  setIsAdding(true);
+                }}
+                disabled={
+                  loading ||
+                  !canCreatePrescription ||
+                  patients.length === 0
+                }
+                className="bg-[#087F73] hover:bg-[#06655c] text-white text-xs font-bold px-5 py-3 rounded-xl transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Plus size={15} />
+                Add New Prescription
+              </button>
+            )}
+
+            {!exerciseFormMode && (
+              <button
+                onClick={() => {
+                  setSubmitError("");
+                  setSuccessMessage("");
+                  setExerciseFormMode("create");
+                }}
+                disabled={loading || !canCreatePrescription}
+                className="bg-white border border-[#087F73] text-[#087F73] hover:bg-[#EAF1F8] text-xs font-bold px-5 py-3 rounded-xl transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Plus size={15} />
+                Add New Exercise
+              </button>
+            )}
+          </div>
 
       {/* Loading */}
       {loading && (
@@ -417,6 +464,20 @@ export default function Prescriptions({ onLogout, onNavigate }) {
             Loading patients, exercises and prescriptions...
           </p>
         </div>
+      )}
+
+      {/* Exercise Create / Edit Form */}
+      {!loading && !error && exerciseFormMode && (
+        <ExerciseForm
+          key={
+            exerciseFormMode === "edit"
+              ? selectedExercise?.id || "edit"
+              : "create"
+          }
+          exercise={exerciseFormMode === "edit" ? selectedExercise : null}
+          onSaved={handleExerciseSaved}
+          onCancel={() => setExerciseFormMode(null)}
+        />
       )}
 
       {/* Form */}
@@ -454,9 +515,18 @@ export default function Prescriptions({ onLogout, onNavigate }) {
           )}
 
           {exercises.length === 0 && (
-            <p className="text-sm text-amber-700 bg-amber-50 p-3 rounded-lg">
-              No active exercises are available in the exercise library.
-            </p>
+            <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 p-3 rounded-lg flex flex-wrap items-center justify-between gap-2">
+              <span>
+                No active exercises are in the library yet. Add one with a description and optional demo video.
+              </span>
+              <button
+                type="button"
+                onClick={() => setExerciseFormMode("create")}
+                className="text-xs font-bold text-[#087F73] hover:underline"
+              >
+                + Create Exercise
+              </button>
+            </div>
           )}
 
           <form onSubmit={handleCreatePrescription} className="space-y-5">
@@ -484,7 +554,33 @@ export default function Prescriptions({ onLogout, onNavigate }) {
               </select>
             </Field>
 
-            <Field label="Select Exercise from MOVEXA Library">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-[#193B62]">
+                  Select Exercise from MOVEXA Library
+                </label>
+                <div className="flex items-center gap-3">
+                  {selectedExercise && (
+                    <button
+                      type="button"
+                      onClick={() => setExerciseFormMode("edit")}
+                      className="text-xs font-semibold text-[#087F73] hover:underline inline-flex items-center gap-1"
+                    >
+                      <Pencil size={12} />
+                      Edit description / video
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setExerciseFormMode("create")}
+                    className="text-xs font-semibold text-[#087F73] hover:underline inline-flex items-center gap-1"
+                  >
+                    <Plus size={12} />
+                    New Exercise
+                  </button>
+                </div>
+              </div>
+
               <select
                 required
                 value={exerciseId}
@@ -503,25 +599,42 @@ export default function Prescriptions({ onLogout, onNavigate }) {
                   </option>
                 ))}
               </select>
-            </Field>
+            </div>
 
             {selectedExercise && (
-              <div className="border border-[#D9E3ED] bg-[#F4F7FB] rounded-xl p-4 space-y-2">
-                <div className="flex items-center gap-2">
-                  <Dumbbell size={17} className="text-[#087F73]" />
-                  <h3 className="font-bold text-sm text-[#193B62]">
-                    {selectedExercise.name}
-                  </h3>
+              <div className="border border-[#D9E3ED] bg-[#F4F7FB] rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Dumbbell size={17} className="text-[#087F73]" />
+                    <h3 className="font-bold text-sm text-[#193B62]">
+                      {selectedExercise.name}
+                    </h3>
+                  </div>
+
+                  <span className="text-[11px] font-medium text-gray-500">
+                    Target joint: {selectedExercise.target_joint || "Not specified"}
+                  </span>
                 </div>
 
-                <p className="text-xs text-gray-600">
-                  Target joint:{" "}
-                  {selectedExercise.target_joint || "Not specified"}
-                </p>
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500">
+                    Description / Instructions
+                  </p>
+                  <p className="mt-1 whitespace-pre-line text-xs leading-5 text-gray-600">
+                    {selectedExercise.instructions || "No description added yet."}
+                  </p>
+                </div>
 
-                {selectedExercise.instructions && (
-                  <p className="text-xs text-gray-500">
-                    {selectedExercise.instructions}
+                {selectedExercise.video_url ? (
+                  <ExerciseVideo
+                    videoUrl={selectedExercise.video_url}
+                    title={selectedExercise.name}
+                    label="Demo Video"
+                    compact
+                  />
+                ) : (
+                  <p className="text-xs text-gray-500 italic">
+                    No demo video attached yet. Click &ldquo;Edit description / video&rdquo; above to add one.
                   </p>
                 )}
 
@@ -563,9 +676,8 @@ export default function Prescriptions({ onLogout, onNavigate }) {
             </div>
 
             <div className="bg-[#F4F7FB] rounded-xl p-4 text-xs text-gray-600">
-              This prescription will save the selected patient, exercise,
-              target sets, target repetitions and active status. Additional
-              plan fields are not currently supported by the backend.
+              The exercise description and demo video are saved on the exercise
+              and shown to the patient in My Exercises and Sessions.
             </div>
 
             <div className="pt-4 flex justify-end gap-2 border-t border-[#D9E3ED]">
@@ -612,7 +724,7 @@ export default function Prescriptions({ onLogout, onNavigate }) {
             </div>
 
             <button
-              onClick={loadData}
+              onClick={() => loadData()}
               disabled={loading}
               className="text-xs font-bold text-[#087F73] hover:underline flex items-center gap-1"
             >
@@ -652,65 +764,121 @@ export default function Prescriptions({ onLogout, onNavigate }) {
           ) : (
             <>
               <div className="space-y-3">
-                {displayedPrescriptions.map((prescription) => (
-                  <article
-                    key={prescription.id}
-                    className="bg-white border border-[#D9E3ED] rounded-2xl p-5 md:p-6 shadow-sm flex flex-col md:flex-row md:justify-between md:items-center gap-4"
-                  >
-                    <div className="space-y-2 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="bg-[#EAF1F8] text-[#087F73] text-[10px] font-bold px-2.5 py-1 rounded-md font-mono">
-                          {String(prescription.id).slice(0, 12)}
-                        </span>
+                {displayedPrescriptions.map((prescription) => {
+                  const hasDetails = Boolean(
+                    prescription.exercise?.instructions ||
+                      prescription.exercise?.video_url
+                  );
+                  const isExpanded =
+                    expandedPrescriptionId === prescription.id;
 
-                        <span
-                          className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${prescription.is_active
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-gray-100 text-gray-600"
-                            }`}
-                        >
-                          {prescription.is_active ? "Active" : "Inactive"}
-                        </span>
+                  return (
+                    <article
+                      key={prescription.id}
+                      className="bg-white border border-[#D9E3ED] rounded-2xl p-5 md:p-6 shadow-sm space-y-4"
+                    >
+                      <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-4">
+                        <div className="space-y-2 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="bg-[#EAF1F8] text-[#087F73] text-[10px] font-bold px-2.5 py-1 rounded-md font-mono">
+                              {String(prescription.id).slice(0, 12)}
+                            </span>
+
+                            <span
+                              className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${prescription.is_active
+                                ? "bg-emerald-50 text-emerald-700"
+                                : "bg-gray-100 text-gray-600"
+                                }`}
+                            >
+                              {prescription.is_active ? "Active" : "Inactive"}
+                            </span>
+
+                            {prescription.exercise?.video_url && (
+                              <span className="bg-[#EAF1F8] text-[#087F73] text-[10px] font-bold px-2.5 py-1 rounded-full inline-flex items-center gap-1">
+                                <Video size={11} />
+                                Video
+                              </span>
+                            )}
+                          </div>
+
+                          <h3 className="text-base font-bold text-[#193B62]">
+                            {prescription.exerciseName}
+                          </h3>
+
+                          <p className="text-xs text-gray-600">
+                            Assigned Patient:{" "}
+                            <strong className="text-[#087F73]">
+                              {prescription.patientName}
+                            </strong>
+                          </p>
+
+                          <p className="text-[11px] text-gray-400 flex items-center gap-1">
+                            <CalendarDays size={13} />
+                            Issued: {formatDate(prescription.created_at)}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-4 border-t md:border-t-0 pt-3 md:pt-0 border-gray-100">
+                          <div>
+                            <span className="text-[10px] text-gray-400 uppercase font-bold block">
+                              Target Sets
+                            </span>
+                            <span className="text-sm font-bold text-[#193B62]">
+                              {prescription.target_sets}
+                            </span>
+                          </div>
+
+                          <div>
+                            <span className="text-[10px] text-gray-400 uppercase font-bold block">
+                              Reps per Set
+                            </span>
+                            <span className="text-sm font-bold text-[#193B62]">
+                              {prescription.target_reps}
+                            </span>
+                          </div>
+
+                          {hasDetails && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedPrescriptionId(
+                                  isExpanded ? null : prescription.id
+                                )
+                              }
+                              className="text-xs font-bold text-[#087F73] hover:underline"
+                            >
+                              {isExpanded ? "Hide details" : "Show details"}
+                            </button>
+                          )}
+                        </div>
                       </div>
 
-                      <h3 className="text-base font-bold text-[#193B62]">
-                        {prescription.exerciseName}
-                      </h3>
+                      {isExpanded && hasDetails && (
+                        <div className="border-t border-[#E8EEF4] pt-4 space-y-3">
+                          {prescription.exercise?.instructions && (
+                            <div>
+                              <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500">
+                                Description / Instructions
+                              </p>
+                              <p className="mt-1 whitespace-pre-line text-xs leading-5 text-gray-600">
+                                {prescription.exercise.instructions}
+                              </p>
+                            </div>
+                          )}
 
-                      <p className="text-xs text-gray-600">
-                        Assigned Patient:{" "}
-                        <strong className="text-[#087F73]">
-                          {prescription.patientName}
-                        </strong>
-                      </p>
-
-                      <p className="text-[11px] text-gray-400 flex items-center gap-1">
-                        <CalendarDays size={13} />
-                        Issued: {formatDate(prescription.created_at)}
-                      </p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-4 border-t md:border-t-0 pt-3 md:pt-0 border-gray-100">
-                      <div>
-                        <span className="text-[10px] text-gray-400 uppercase font-bold block">
-                          Target Sets
-                        </span>
-                        <span className="text-sm font-bold text-[#193B62]">
-                          {prescription.target_sets}
-                        </span>
-                      </div>
-
-                      <div>
-                        <span className="text-[10px] text-gray-400 uppercase font-bold block">
-                          Reps per Set
-                        </span>
-                        <span className="text-sm font-bold text-[#193B62]">
-                          {prescription.target_reps}
-                        </span>
-                      </div>
-                    </div>
-                  </article>
-                ))}
+                          {prescription.exercise?.video_url && (
+                            <ExerciseVideo
+                              videoUrl={prescription.exercise.video_url}
+                              title={prescription.exerciseName}
+                              label="Demo Video"
+                              compact
+                            />
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
               </div>
 
               {filteredPrescriptions.length > 3 && (

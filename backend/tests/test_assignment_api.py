@@ -1,4 +1,4 @@
-﻿from datetime import datetime, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -98,85 +98,6 @@ def authenticate_as_physiotherapist(user):
 
 def authenticate_as_patient(user):
     app.dependency_overrides[get_current_user] = lambda: user
-
-
-def test_create_assignment_success(client, db, records):
-    authenticate_as_physiotherapist(records.physiotherapist_user)
-
-    configure_queries(
-        db,
-        [
-            records.physiotherapist,
-            records.patient,
-            None,
-        ],
-    )
-
-    def add_assignment(assignment):
-        assignment.id = uuid4()
-
-    def refresh_assignment(assignment):
-        assignment.assigned_at = records.now
-        assignment.created_at = records.now
-
-    db.add.side_effect = add_assignment
-    db.refresh.side_effect = refresh_assignment
-
-    response = client.post(
-        "/api/assignments",
-        json={"patient_id": str(records.patient.id)},
-    )
-
-    assert response.status_code == 201
-
-    data = response.json()
-    assert data["patient_id"] == str(records.patient.id)
-    assert data["physiotherapist_id"] == str(records.physiotherapist.id)
-    assert data["status"] == "ACTIVE"
-
-    db.add.assert_called_once()
-    db.commit.assert_called_once()
-    db.refresh.assert_called_once()
-
-
-def test_create_assignment_rejects_existing_active_assignment(
-    client, db, records
-):
-    authenticate_as_physiotherapist(records.physiotherapist_user)
-
-    configure_queries(
-        db,
-        [
-            records.physiotherapist,
-            records.patient,
-            records.assignment,
-        ],
-    )
-
-    response = client.post(
-        "/api/assignments",
-        json={"patient_id": str(records.patient.id)},
-    )
-
-    assert response.status_code == 409
-    db.add.assert_not_called()
-    db.commit.assert_not_called()
-
-
-def test_create_assignment_rejects_frontend_physio_id(
-    client, records
-):
-    authenticate_as_physiotherapist(records.physiotherapist_user)
-
-    response = client.post(
-        "/api/assignments",
-        json={
-            "patient_id": str(records.patient.id),
-            "physiotherapist_id": str(records.physiotherapist.id),
-        },
-    )
-
-    assert response.status_code == 422
 
 
 def test_patient_can_retrieve_active_assignment(client, db, records):

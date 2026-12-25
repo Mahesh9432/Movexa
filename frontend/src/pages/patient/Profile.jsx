@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { getPatientProfile, updatePatientProfile } from "../../api/profile";
+import ConnectionRequests from "./ConnectionRequests";
 
 const navItems = [
   { name: "Dashboard", icon: LayoutDashboard, view: "dashboard" },
@@ -645,9 +646,12 @@ export default function PatientProfile({ onLogout, onNavigate }) {
                 </div>
               </div>
             ) : (
-              <p className="text-sm text-gray-500">
-                You do not have an assigned physiotherapist yet.
-              </p>
+              <ConnectionRequests
+                onConnected={async () => {
+                  const response = await getPatientProfile();
+                  setAssignedPhysiotherapist(response?.assigned_physiotherapist ?? null);
+                }}
+              />
             )}
           </section>
 

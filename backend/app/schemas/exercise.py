@@ -1,7 +1,29 @@
 ﻿from datetime import datetime
+from urllib.parse import urlparse
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def _strip_empty_to_none(value):
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return cleaned or None
+    return value
+
+
+def _validate_http_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+
+    if any(ch.isspace() for ch in value):
+        raise ValueError("Video URL must not contain spaces")
+
+    parsed = urlparse(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("Video URL must start with http:// or https://")
+
+    return value
 
 
 class ExerciseBase(BaseModel):
@@ -10,7 +32,18 @@ class ExerciseBase(BaseModel):
     min_angle_threshold: float | None = Field(default=None, ge=0)
     max_angle_threshold: float | None = Field(default=None, ge=0)
     instructions: str | None = None
+    video_url: str | None = Field(default=None, max_length=500)
     is_active: bool = True
+
+    @field_validator("instructions", "video_url", mode="before")
+    @classmethod
+    def normalize_optional_text(cls, value):
+        return _strip_empty_to_none(value)
+
+    @field_validator("video_url")
+    @classmethod
+    def validate_video_url(cls, value: str | None) -> str | None:
+        return _validate_http_url(value)
 
     @model_validator(mode="after")
     def validate_angle_range(self):
@@ -33,7 +66,18 @@ class ExerciseUpdate(BaseModel):
     min_angle_threshold: float | None = Field(default=None, ge=0)
     max_angle_threshold: float | None = Field(default=None, ge=0)
     instructions: str | None = None
+    video_url: str | None = Field(default=None, max_length=500)
     is_active: bool | None = None
+
+    @field_validator("instructions", "video_url", mode="before")
+    @classmethod
+    def normalize_optional_text(cls, value):
+        return _strip_empty_to_none(value)
+
+    @field_validator("video_url")
+    @classmethod
+    def validate_video_url(cls, value: str | None) -> str | None:
+        return _validate_http_url(value)
 
     @model_validator(mode="after")
     def validate_angle_range(self):

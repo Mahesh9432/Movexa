@@ -2,10 +2,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getPhysiotherapistPatients } from "../../api/dashboard";
 import PageHeader from "../../components/common/PageHeader";
+import InvitePatient from "./InvitePatient";
 
 const navItems = [
   { name: "Dashboard", view: "physio-dashboard" },
   { name: "Patients", view: "physio-patients" },
+  { name: "Prescriptions", view: "physio-prescriptions" },
   { name: "Profile", view: "physio-profile" },
 ];
 
@@ -233,6 +235,7 @@ export default function PhysioPatients({ onLogout, onNavigate }) {
         </header>
 
         <main className="p-4 md:p-8 max-w-6xl mx-auto space-y-6">
+          <InvitePatient />
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <PageHeader
               category="Clinical Workspace"
