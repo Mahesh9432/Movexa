@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import ExerciseVideo from "../../components/common/ExerciseVideo";
 import {
   Activity,
   BookOpen,
@@ -160,15 +161,25 @@ function PrescriptionCard({ prescription, exercise, onStartSession }) {
         </div>
       </div>
 
-      {exercise?.instructions && (
+            {exercise?.instructions && (
         <div className="mt-4 border-t border-[#E8EEF4] pt-4">
           <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500">
-            Instructions
+            Description / Instructions
           </p>
 
           <p className="mt-2 whitespace-pre-line text-sm leading-6 text-gray-600">
             {exercise.instructions}
           </p>
+        </div>
+      )}
+
+      {exercise?.video_url && (
+        <div className="mt-4 border-t border-[#E8EEF4] pt-4">
+          <ExerciseVideo
+            videoUrl={exercise.video_url}
+            title={exerciseName}
+            label="Demo Video"
+          />
         </div>
       )}
 

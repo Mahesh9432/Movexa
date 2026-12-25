@@ -1,4 +1,4 @@
-﻿
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -11,6 +11,7 @@ from app.api.exercises import router as exercises_router
 from app.api.prescriptions import router as prescriptions_router
 from app.api.dashboards import router as dashboards_router
 from app.api.admin import router as admin_router
+from app.api.connections import router as connections_router
 
 
 app = FastAPI(
@@ -39,6 +40,7 @@ app.include_router(exercises_router)
 app.include_router(prescriptions_router)
 app.include_router(dashboards_router)
 app.include_router(admin_router)
+app.include_router(connections_router)
 
 
 @app.get("/")

@@ -137,7 +137,13 @@ export default function PhysioDashboard({ onLogout, onNavigate }) {
               <Users size={16} />
               Patients
             </button>
-
+                        <button
+              onClick={() => onNavigate?.("physio-prescriptions")}
+              className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-gray-600 hover:bg-gray-50"
+            >
+              <ClipboardList size={16} />
+              Prescriptions
+            </button>
             <button
               onClick={() => onNavigate?.("physio-profile")}
               className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-gray-600 hover:bg-gray-50"

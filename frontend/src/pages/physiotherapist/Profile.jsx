@@ -7,6 +7,8 @@ import {
 
 const navItems = [
   { name: "Dashboard", icon: "📊", view: "physio-dashboard" },
+  { name: "Patients", icon: "👥", view: "physio-patients" },
+  { name: "Prescriptions", icon: "📋", view: "physio-prescriptions" },
   { name: "Profile", icon: "👤", view: "physio-profile" },
 ];
 

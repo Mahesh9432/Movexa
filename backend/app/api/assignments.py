@@ -1,4 +1,4 @@
-﻿from uuid import UUID
+from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -10,35 +10,16 @@ from app.api.dependencies import (
 from app.database.connection import get_db
 from app.models.user import User
 from app.schemas.assignment import (
-    AssignmentCreate,
     AssignmentEnd,
     AssignmentResponse,
 )
 from app.services.assignment_service import (
-    create_assignment,
     end_assignment,
     get_patient_active_assignment,
 )
 
 
 router = APIRouter(prefix="/api", tags=["Assignments"])
-
-
-@router.post(
-    "/assignments",
-    response_model=AssignmentResponse,
-    status_code=201,
-)
-def create_patient_assignment(
-    data: AssignmentCreate,
-    current_user: User = Depends(require_verified_physiotherapist),
-    db: Session = Depends(get_db),
-):
-    return create_assignment(
-        db=db,
-        user=current_user,
-        assignment_data=data,
-    )
 
 
 @router.patch(

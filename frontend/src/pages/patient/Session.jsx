@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import ExerciseVideo from "../../components/common/ExerciseVideo";
 import {
     Activity,
     AlertCircle,
@@ -817,6 +818,17 @@ export default function PatientSession({
                                                 <p className="mt-3 whitespace-pre-line text-xs leading-5 text-gray-600">
                                                     {selectedExercise.instructions}
                                                 </p>
+                                            )}
+
+                                                                                        {selectedExercise?.video_url && (
+                                                <div className="mt-3">
+                                                    <ExerciseVideo
+                                                        videoUrl={selectedExercise.video_url}
+                                                        title={selectedExercise.name || "Exercise demo video"}
+                                                        label="Demo Video"
+                                                        compact
+                                                    />
+                                                </div>
                                             )}
                                         </div>
                                     )}

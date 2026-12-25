@@ -1,4 +1,4 @@
-﻿from datetime import datetime, timezone
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -11,7 +11,7 @@ from app.models.patient_therapist_assignment import (
     PatientTherapistAssignment,
 )
 from app.models.user import User
-from app.schemas.assignment import AssignmentCreate, AssignmentEnd
+from app.schemas.assignment import AssignmentEnd
 
 
 def _get_physiotherapist(db: Session, user: User) -> Physiotherapist:
@@ -28,65 +28,6 @@ def _get_physiotherapist(db: Session, user: User) -> Physiotherapist:
         )
 
     return physiotherapist
-
-
-def _get_patient(db: Session, patient_id: UUID) -> Patient:
-    patient = (
-        db.query(Patient)
-        .filter(Patient.id == patient_id)
-        .first()
-    )
-
-    if patient is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Patient profile not found",
-        )
-
-    return patient
-
-
-def create_assignment(
-    db: Session,
-    user: User,
-    assignment_data: AssignmentCreate,
-):
-    physiotherapist = _get_physiotherapist(db, user)
-    patient = _get_patient(db, assignment_data.patient_id)
-
-    existing_assignment = (
-        db.query(PatientTherapistAssignment)
-        .filter(
-            PatientTherapistAssignment.patient_id == patient.id,
-            PatientTherapistAssignment.status == "ACTIVE",
-        )
-        .first()
-    )
-
-    if existing_assignment is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Patient already has an active physiotherapist assignment",
-        )
-
-    assignment = PatientTherapistAssignment(
-        patient_id=patient.id,
-        physiotherapist_id=physiotherapist.id,
-        status="ACTIVE",
-    )
-
-    try:
-        db.add(assignment)
-        db.commit()
-        db.refresh(assignment)
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Patient already has an active physiotherapist assignment",
-        )
-
-    return assignment
 
 
 def get_patient_active_assignment(
