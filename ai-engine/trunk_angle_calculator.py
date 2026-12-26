@@ -9,6 +9,12 @@ class TrunkAngleCalculator:
         if shoulder is None or hip is None:
             return None
 
+        if not all(
+            math.isfinite(coord)
+            for coord in (shoulder[0], shoulder[1], hip[0], hip[1])
+        ):
+            return None
+
         dx = shoulder[0] - hip[0]
         dy = shoulder[1] - hip[1]
 

@@ -40,10 +40,10 @@ class SquatAnalyzer:
 
                 self.state = "DESCENDING"
 
-                self.rep_start_time = time.time()
+                self.rep_start_time = time.monotonic()
                 self.min_knee_angle = knee_angle
                 self.max_knee_angle = knee_angle
-                self.sample_count = 1
+                self.sample_count = 0
 
         # Track repetition measurements
         if self.rep_start_time is not None:
@@ -58,11 +58,17 @@ class SquatAnalyzer:
 
             self.sample_count += 1
 
-        # Descending -> Bottom
+        # Descending -> Bottom (or abort partial dip back to standing)
         if self.state == "DESCENDING":
 
             if knee_angle <= self.bottom_threshold:
                 self.state = "BOTTOM"
+            elif knee_angle >= self.standing_threshold:
+                self.state = "STANDING"
+                self.rep_start_time = None
+                self.min_knee_angle = None
+                self.max_knee_angle = None
+                self.sample_count = 0
 
         # Bottom -> Ascending
         elif self.state == "BOTTOM":
@@ -78,7 +84,7 @@ class SquatAnalyzer:
                 self.state = "STANDING"
                 self.rep_count += 1
 
-                end_time = time.time()
+                end_time = time.monotonic()
 
                 rep_duration = (
                     end_time - self.rep_start_time

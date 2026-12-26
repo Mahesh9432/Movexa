@@ -16,6 +16,12 @@ def calculate_angle(point_a, point_b, point_c):
     bx, by = point_b
     cx, cy = point_c
 
+    if not all(
+        math.isfinite(coord)
+        for coord in (ax, ay, bx, by, cx, cy)
+    ):
+        return None
+
     # Calculate vectors from the middle point
     vector_1 = (ax - bx, ay - by)
     vector_2 = (cx - bx, cy - by)
@@ -27,13 +33,8 @@ def calculate_angle(point_a, point_b, point_c):
     )
 
     # Calculate magnitudes of vectors
-    magnitude_1 = math.sqrt(
-        vector_1[0] ** 2 + vector_1[1] ** 2
-    )
-
-    magnitude_2 = math.sqrt(
-        vector_2[0] ** 2 + vector_2[1] ** 2
-    )
+    magnitude_1 = math.hypot(vector_1[0], vector_1[1])
+    magnitude_2 = math.hypot(vector_2[0], vector_2[1])
 
     # Prevent division by zero
     if magnitude_1 == 0 or magnitude_2 == 0:
@@ -43,6 +44,9 @@ def calculate_angle(point_a, point_b, point_c):
     cosine_angle = dot_product / (
         magnitude_1 * magnitude_2
     )
+
+    if not math.isfinite(cosine_angle):
+        return None
 
     # Avoid numerical errors
     cosine_angle = max(

@@ -1,8 +1,6 @@
 
 from pydantic import BaseModel, Field
-from fastapi import WebSocket, WebSocketDisconnect
-from fastapi import FastAPI
-from pydantic import BaseModel
+from fastapi import WebSocket, WebSocketDisconnect, FastAPI
 from typing import Optional
 
 app = FastAPI(
@@ -37,6 +35,7 @@ class AIResult(BaseModel):
     feedback: str
     session_summary: SessionSummary
     individual_repetitions: list[IndividualRep] = Field(default_factory=list)
+    compensation_issues: list[str] = Field(default_factory=list)
     
 
 
