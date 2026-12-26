@@ -16,6 +16,9 @@ import {
     BarChart3,
     ChevronDown,
     ChevronUp,
+    Camera,
+    Maximize2,
+    Save,
 } from "lucide-react";
 
 import { getPrescriptions } from "../../api/prescriptions";
@@ -25,8 +28,9 @@ import {
     getSession,
     completeSession,
 } from "../../api/sessions";
-import { getSessionMetrics } from "../../api/metrics";
+import { getSessionMetrics, saveSessionMetrics } from "../../api/metrics";
 import { useAuth } from "../../context/useAuth";
+import CameraCoach from "../../components/session/CameraCoach";
 
 const LEGACY_ACTIVE_SESSION_KEY = "movexa_patient_active_session";
 
@@ -212,13 +216,15 @@ function RepetitionMetricCard({ metric }) {
     ).toUpperCase();
 
     const isAssessed = status === "ASSESSED";
+    const setNumber =
+        metric.movement_data?.set_number ?? metric.set_number ?? null;
 
     return (
         <article className="rounded-xl border border-[#D9E3ED] bg-[#F8FAFC] p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500">
-                        Repetition
+                        {setNumber ? `Set ${setNumber} • Repetition` : "Repetition"}
                     </p>
 
                     <h3 className="mt-1 text-lg font-bold text-[#193B62]">
@@ -255,8 +261,12 @@ function RepetitionMetricCard({ metric }) {
                 />
 
                 <MetricDetail
-                    label="Repetition"
-                    value={metric.rep_number ?? "—"}
+                    label={setNumber ? "Set / Rep" : "Repetition"}
+                    value={
+                        setNumber
+                            ? `Set ${setNumber} • #${metric.rep_number ?? "—"}`
+                            : (metric.rep_number ?? "—")
+                    }
                 />
             </div>
 
@@ -331,12 +341,15 @@ export default function PatientSession({
     );
 
     const [metrics, setMetrics] = useState([]);
+    const [recordedReps, setRecordedReps] = useState([]);
+    const [savingReps, setSavingReps] = useState(false);
     const [metricsLoading, setMetricsLoading] = useState(false);
     const [metricsError, setMetricsError] = useState("");
 
     const [loading, setLoading] = useState(true);
     const [restoring, setRestoring] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const [studioOpen, setStudioOpen] = useState(false);
 
     const [error, setError] = useState("");
     const [actionError, setActionError] = useState("");
@@ -500,11 +513,25 @@ export default function PatientSession({
         ? exerciseMap.get(String(selectedPrescription.exercise_id))
         : null;
 
+    const activeExerciseId =
+        activeSession?.exercise_id ||
+        prescriptions.find(
+            (item) => String(item.id) === String(activeSession?.prescription_id)
+        )?.exercise_id;
+
+    const activeExercise = activeExerciseId
+        ? exerciseMap.get(String(activeExerciseId)) || null
+        : null;
+
     const sessionIsOpen =
         activeSession &&
         ["IN_PROGRESS", "PENDING_SYNC"].includes(
             String(activeSession.status || "").toUpperCase()
         );
+
+    const isInProgress =
+        activeSession &&
+        String(activeSession.status || "").toUpperCase() === "IN_PROGRESS";
 
     const assessedCount = metrics.filter(
         (item) => item.assessment_status === "ASSESSED"
@@ -513,6 +540,75 @@ export default function PatientSession({
     const unableToAssessCount = metrics.filter(
         (item) => item.assessment_status === "UNABLE_TO_ASSESS"
     ).length;
+
+    const unsavedReps = useMemo(() => {
+        const savedNumbers = new Set(metrics.map((item) => item.rep_number));
+        return recordedReps.filter(
+            (rep) => !savedNumbers.has(rep.rep_number)
+        );
+    }, [metrics, recordedReps]);
+
+    const handleRepRecorded = useCallback((repMetric) => {
+        setRecordedReps((prev) => {
+            if (prev.some((item) => item.rep_number === repMetric.rep_number)) {
+                return prev;
+            }
+            return [...prev, repMetric];
+        });
+    }, []);
+
+    const handleAllSetsComplete = useCallback(() => {
+        setSuccessMessage(
+            "All target sets and repetitions are complete! Click Mark Completed to save your metrics and finish."
+        );
+    }, []);
+
+    const savePendingReps = async () => {
+        if (!activeSession?.id || unsavedReps.length === 0) {
+            return 0;
+        }
+
+        const savedResponse = await saveSessionMetrics(
+            activeSession.id,
+            unsavedReps
+        );
+        const savedList = getMetricList(savedResponse);
+
+        setMetrics((prev) => {
+            const byRep = new Map(prev.map((item) => [item.rep_number, item]));
+            savedList.forEach((item) => byRep.set(item.rep_number, item));
+            return Array.from(byRep.values()).sort(
+                (a, b) => a.rep_number - b.rep_number
+            );
+        });
+        setRecordedReps([]);
+        return savedList.length || unsavedReps.length;
+    };
+
+    const handleSaveRepsNow = async () => {
+        if (!isInProgress || unsavedReps.length === 0) {
+            return { ok: false, error: "No unsaved reps to save." };
+        }
+
+        setSavingReps(true);
+        setActionError("");
+        setSuccessMessage("");
+
+        try {
+            const count = await savePendingReps();
+            setSuccessMessage(
+                `Saved ${count} repetition metric${count === 1 ? "" : "s"} to the server.`
+            );
+            return { ok: true, count };
+        } catch (err) {
+            const msg =
+                err?.message || "Unable to save recorded repetition metrics.";
+            setActionError(msg);
+            return { ok: false, error: msg };
+        } finally {
+            setSavingReps(false);
+        }
+    };
 
     const handleStartSession = async () => {
         setActionError("");
@@ -549,6 +645,7 @@ export default function PatientSession({
                 client_session_id:
                     response?.client_session_id || clientSessionId,
                 started_at: response?.started_at || startedAt,
+                exercise_id: selectedPrescription.exercise_id,
                 exercise_name:
                     selectedPrescription.exercise_name ||
                     selectedExercise?.name ||
@@ -559,10 +656,12 @@ export default function PatientSession({
 
             setActiveSession(session);
             setMetrics([]);
+            setRecordedReps([]);
             saveStoredSession(sessionStorageKey, session);
+            setStudioOpen(true);
 
             setSuccessMessage(
-                "Your session has been started and recorded."
+                "Your session has started. Allow camera access in Live Camera Studio to begin pose tracking."
             );
         } catch (err) {
             setActionError(
@@ -583,7 +682,13 @@ export default function PatientSession({
         setActionError("");
         setSuccessMessage("");
 
+        let savedCount = 0;
+
         try {
+            if (isInProgress && unsavedReps.length > 0) {
+                savedCount = await savePendingReps();
+            }
+
             const response = await completeSession(
                 activeSession.id,
                 status
@@ -598,15 +703,26 @@ export default function PatientSession({
             };
 
             setActiveSession(updatedSession);
+            setStudioOpen(false);
             // Preserve the last session so its metrics remain available after refresh.
             saveStoredSession(sessionStorageKey, updatedSession);
+            await loadMetrics();
 
-            setSuccessMessage(
-                status === "COMPLETED"
-                    ? "Session marked as completed (patient-reported)."
-                    : "Session marked as incomplete."
-            );
+            if (status === "COMPLETED") {
+                setSuccessMessage(
+                    savedCount > 0
+                        ? `Session completed and ${savedCount} repetition metric${savedCount === 1 ? "" : "s"} saved.`
+                        : "Session marked as completed."
+                );
+            } else {
+                setSuccessMessage(
+                    savedCount > 0
+                        ? `Session marked as incomplete (${savedCount} repetition metric${savedCount === 1 ? "" : "s"} saved).`
+                        : "Session marked as incomplete."
+                );
+            }
         } catch (err) {
+            setStudioOpen(false);
             setActionError(
                 err?.message || "Unable to update the session. Please try again."
             );
@@ -820,7 +936,7 @@ export default function PatientSession({
                                                 </p>
                                             )}
 
-                                                                                        {selectedExercise?.video_url && (
+                                            {selectedExercise?.video_url && (
                                                 <div className="mt-3">
                                                     <ExerciseVideo
                                                         videoUrl={selectedExercise.video_url}
@@ -924,28 +1040,70 @@ export default function PatientSession({
                                             not implemented yet. Do not assume locally recorded
                                             analysis has reached the server.
                                         </div>
-                                    ) : null}
+                                    ) : (
+                                        <div className="mt-5 flex flex-col gap-4 rounded-2xl border border-[#BFE3DF] bg-gradient-to-br from-[#0F172A] via-[#12263F] to-[#0B4F4A] p-5 text-white shadow-sm sm:flex-row sm:items-center sm:justify-between">
+                                            <div className="flex items-start gap-3">
+                                                <div className="rounded-xl bg-teal-400/20 p-2.5 text-teal-300 ring-1 ring-teal-400/30">
+                                                    <Camera size={22} />
+                                                </div>
+                                                <div>
+                                                    <h3 className="text-sm font-bold text-white">
+                                                        Live Camera Studio
+                                                    </h3>
+                                                    <p className="mt-1 max-w-md text-xs leading-5 text-slate-300">
+                                                        Opens a full-screen workout view with corner
+                                                        rep/set counters, pop-up feedback, body-points
+                                                        visibility toggle, and 2D/3D hybrid angle
+                                                        tracking.
+                                                    </p>
+                                                    <p className="mt-1.5 text-[11px] font-semibold text-teal-200">
+                                                        Saved reps: {metrics.length}
+                                                        {unsavedReps.length > 0
+                                                            ? ` • Unsaved reps: ${unsavedReps.length}`
+                                                            : ""}
+                                                    </p>
+                                                </div>
+                                            </div>
 
-                                    <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs leading-5 text-blue-800">
-                                        This session is recorded by the server. Camera-based movement
-                                        analysis, automatic repetition counting and metric submission
-                                        are not connected yet. Completing this session is currently
-                                        a patient-reported action, not an AI-verified assessment.
-                                    </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => setStudioOpen(true)}
+                                                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-teal-400 px-5 py-3 text-sm font-bold text-slate-950 transition hover:bg-teal-300"
+                                            >
+                                                <Maximize2 size={16} />
+                                                Open Live Studio
+                                            </button>
+                                        </div>
+                                    )}
 
                                     <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+                                        {isInProgress && unsavedReps.length > 0 && (
+                                            <button
+                                                onClick={handleSaveRepsNow}
+                                                disabled={savingReps || submitting}
+                                                className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-[#087F73] bg-white px-4 py-3 text-sm font-bold text-[#087F73] hover:bg-[#EAF1F8] disabled:opacity-50"
+                                            >
+                                                <Save size={16} />
+                                                {savingReps
+                                                    ? "Saving reps..."
+                                                    : `Save Reps (${unsavedReps.length})`}
+                                            </button>
+                                        )}
+
                                         <button
                                             onClick={() => handleFinishSession("COMPLETED")}
-                                            disabled={submitting}
+                                            disabled={submitting || savingReps}
                                             className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#087F73] px-4 py-3 text-sm font-bold text-white hover:bg-[#06655c] disabled:opacity-50"
                                         >
                                             <CheckCircle2 size={16} />
-                                            Mark Completed
+                                            {unsavedReps.length > 0
+                                                ? "Save & Complete"
+                                                : "Mark Completed"}
                                         </button>
 
                                         <button
                                             onClick={() => handleFinishSession("INCOMPLETE")}
-                                            disabled={submitting}
+                                            disabled={submitting || savingReps}
                                             className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
                                         >
                                             <XCircle size={16} />
@@ -1024,13 +1182,15 @@ export default function PatientSession({
                                     />
 
                                     <p className="mt-3 text-sm font-semibold text-[#193B62]">
-                                        No repetition metrics saved
+                                        {unsavedReps.length > 0
+                                            ? `${unsavedReps.length} live rep${unsavedReps.length === 1 ? "" : "s"} recorded (not saved yet)`
+                                            : "No repetition metrics saved"}
                                     </p>
 
                                     <p className="mt-1 text-xs leading-5 text-gray-500">
-                                        Assessment results will appear here after repetition
-                                        metrics have been submitted by the movement-analysis
-                                        workflow.
+                                        {unsavedReps.length > 0
+                                            ? "Click Save Reps or Save & Complete above to persist these metrics to the server."
+                                            : "Assessment results will appear here after you complete reps with the camera tracker and save them."}
                                     </p>
                                 </div>
                             ) : (
@@ -1076,21 +1236,46 @@ export default function PatientSession({
 
                             <div>
                                 <h3 className="text-sm font-bold text-[#193B62]">
-                                    Assessment data integrity
+                                    Assessment data &amp; privacy
                                 </h3>
 
                                 <p className="mt-1 text-xs leading-5 text-gray-500">
-                                    This page displays metrics retrieved from the backend. It
-                                    does not calculate movement scores or generate assessment
-                                    results. An empty metrics list means no metrics have been
-                                    saved for this session yet. Camera analysis and AI model
-                                    integration remain separate development tasks.
+                                    Live pose tracking runs locally in your browser using MediaPipe
+                                    Pose—no camera video is uploaded. Repetition counts, joint
+                                    angles, confidence scores, and posture cues are saved to the
+                                    backend when you click Save Reps or finish the session.
+                                    Results are guidance cues for your prototype, not a clinical
+                                    diagnosis.
                                 </p>
                             </div>
                         </div>
                     </section>
                 </main>
             </div>
+
+            {studioOpen && isInProgress && (
+                <CameraCoach
+                    key={activeSession.id}
+                    sessionId={activeSession.id}
+                    exercise={activeExercise}
+                    exerciseName={
+                        activeSession.exercise_name ||
+                        activeExercise?.name ||
+                        "Rehabilitation session"
+                    }
+                    targetSets={activeSession.target_sets ?? 3}
+                    targetReps={activeSession.target_reps ?? 10}
+                    existingRepCount={metrics.length + unsavedReps.length}
+                    unsavedCount={unsavedReps.length}
+                    savingReps={savingReps}
+                    submitting={submitting}
+                    onRepRecorded={handleRepRecorded}
+                    onAllSetsComplete={handleAllSetsComplete}
+                    onSaveReps={handleSaveRepsNow}
+                    onFinishSession={handleFinishSession}
+                    onExit={() => setStudioOpen(false)}
+                />
+            )}
         </div>
     );
 }
