@@ -21,3 +21,13 @@ export function updateExercise(exerciseId, data) {
     body: JSON.stringify(data),
   });
 }
+
+export function deleteExercise(exerciseId) {
+  if (!exerciseId) {
+    throw new Error("Exercise ID is required.");
+  }
+
+  return apiRequest(`/api/exercises/${exerciseId}`, {
+    method: "DELETE",
+  });
+}

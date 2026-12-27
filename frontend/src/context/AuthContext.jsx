@@ -19,15 +19,57 @@ import {
 } from "../api/auth";
 
 import AuthContext from "./authContext";
+
 const UNAUTHORIZED_EVENT = "movexa:unauthorized";
+const USER_CACHE_KEY = "movexa_cached_user";
+
+function readCachedUser() {
+  try {
+    const raw = window.localStorage.getItem(USER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.id && parsed.role) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(user) {
+  try {
+    if (!user) {
+      window.localStorage.removeItem(USER_CACHE_KEY);
+      return;
+    }
+    window.localStorage.setItem(
+      USER_CACHE_KEY,
+      JSON.stringify({
+        id: user.id,
+        full_name: user.full_name,
+        email: user.email,
+        role: user.role,
+      })
+    );
+  } catch {
+    // Non-fatal if storage is blocked.
+  }
+}
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
-  const [token, setToken] = useState(getStoredToken);
-  const [loading, setLoading] = useState(true);
+  const initialToken = useMemo(() => getStoredToken(), []);
+  const initialUser = useMemo(
+    () => (initialToken ? readCachedUser() : null),
+    [initialToken]
+  );
+
+  const [user, setUser] = useState(initialUser);
+  const [token, setToken] = useState(initialToken);
+  // Render immediately when we have a cached user; verify /api/auth/me in the background.
+  const [loading, setLoading] = useState(Boolean(initialToken && !initialUser));
 
   const logout = useCallback(() => {
     clearStoredToken();
+    writeCachedUser(null);
     setToken(null);
     setUser(null);
   }, []);
@@ -37,8 +79,8 @@ export function AuthProvider({ children }) {
       throw new Error("The server returned an incomplete login response.");
     }
 
-    // Persist first. Do not mark the user authenticated if persistence fails.
     storeToken(result.access_token);
+    writeCachedUser(result.user);
     setToken(result.access_token);
     setUser(result.user);
 
@@ -90,6 +132,7 @@ export function AuthProvider({ children }) {
 
       if (!savedToken) {
         if (active) {
+          writeCachedUser(null);
           setToken(null);
           setUser(null);
           setLoading(false);
@@ -101,12 +144,14 @@ export function AuthProvider({ children }) {
         const currentUser = await getCurrentUser();
 
         if (active) {
+          writeCachedUser(currentUser);
           setUser(currentUser);
           setToken(savedToken);
         }
       } catch {
         if (active) {
           clearStoredToken();
+          writeCachedUser(null);
           setToken(null);
           setUser(null);
         }

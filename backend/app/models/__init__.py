@@ -7,6 +7,7 @@ from app.models.prescription import Prescription
 from app.models.rehab_session import RehabSession
 from app.models.rep_metric import RepMetric
 from app.models.connection_request import ConnectionRequest
+from app.models.appointment import Appointment
 
 
 __all__ = [
@@ -19,4 +20,5 @@ __all__ = [
     "RehabSession",
     "RepMetric",
     "ConnectionRequest",
+    "Appointment",
 ]

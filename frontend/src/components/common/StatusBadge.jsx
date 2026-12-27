@@ -1,19 +1,79 @@
-﻿
 const statusStyles = {
-  ACTIVE: "bg-emerald-50 text-emerald-700",
-  COMPLETED: "bg-emerald-50 text-emerald-700",
-  ON_TRACK: "bg-emerald-50 text-emerald-700",
-  IN_PROGRESS: "bg-blue-50 text-blue-700",
-  PENDING: "bg-amber-50 text-amber-700",
-  PENDING_SYNC: "bg-amber-50 text-amber-700",
-  QUEUED: "bg-slate-100 text-slate-600",
-  INCOMPLETE: "bg-amber-50 text-amber-700",
-  UNABLE_TO_ASSESS: "bg-orange-50 text-orange-700",
-  CANCELLED: "bg-red-50 text-red-700",
-  REJECTED: "bg-red-50 text-red-700",
-  FAILED: "bg-red-50 text-red-700",
-  VERIFIED: "bg-emerald-50 text-emerald-700",
-  APPROVED: "bg-emerald-50 text-emerald-700",
+  ACTIVE: {
+    pill: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15",
+    dot: "bg-emerald-500",
+  },
+  COMPLETED: {
+    pill: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15",
+    dot: "bg-emerald-500",
+  },
+  ON_TRACK: {
+    pill: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15",
+    dot: "bg-emerald-500",
+  },
+  VERIFIED: {
+    pill: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15",
+    dot: "bg-emerald-500",
+  },
+  APPROVED: {
+    pill: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15",
+    dot: "bg-emerald-500",
+  },
+  IN_PROGRESS: {
+    pill: "bg-sky-50 text-sky-700 ring-1 ring-sky-600/15",
+    dot: "bg-sky-500",
+  },
+  PENDING: {
+    pill: "bg-amber-50 text-amber-700 ring-1 ring-amber-600/20",
+    dot: "bg-amber-500",
+  },
+  PENDING_SYNC: {
+    pill: "bg-amber-50 text-amber-700 ring-1 ring-amber-600/20",
+    dot: "bg-amber-500",
+  },
+  INCOMPLETE: {
+    pill: "bg-amber-50 text-amber-700 ring-1 ring-amber-600/20",
+    dot: "bg-amber-500",
+  },
+  UNABLE_TO_ASSESS: {
+    pill: "bg-orange-50 text-orange-700 ring-1 ring-orange-600/20",
+    dot: "bg-orange-500",
+  },
+  QUEUED: {
+    pill: "bg-slate-100 text-slate-600 ring-1 ring-slate-500/15",
+    dot: "bg-slate-400",
+  },
+  CANCELLED: {
+    pill: "bg-rose-50 text-rose-700 ring-1 ring-rose-600/15",
+    dot: "bg-rose-500",
+  },
+  REJECTED: {
+    pill: "bg-rose-50 text-rose-700 ring-1 ring-rose-600/15",
+    dot: "bg-rose-500",
+  },
+  CONFIRMED: {
+    pill: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15",
+    dot: "bg-emerald-500",
+  },
+  PENDING_PHYSIO: {
+    pill: "bg-amber-50 text-amber-700 ring-1 ring-amber-600/20",
+    dot: "bg-amber-500",
+  },
+  RESCHEDULE_REQUESTED: {
+    pill: "bg-sky-50 text-sky-700 ring-1 ring-sky-600/20",
+    dot: "bg-sky-500",
+  },
+  FAILED: {
+    pill: "bg-rose-50 text-rose-700 ring-1 ring-rose-600/15",
+    dot: "bg-rose-500",
+  },
+};
+
+const statusLabels = {
+  PENDING_PHYSIO: "Pending Review",
+  RESCHEDULE_REQUESTED: "New Time Proposed",
+  UNABLE_TO_ASSESS: "Unable to Assess",
+  PENDING_SYNC: "Pending Sync",
 };
 
 function normalizeStatus(status) {
@@ -25,6 +85,9 @@ function normalizeStatus(status) {
 }
 
 function formatStatus(status) {
+  const normalized = normalizeStatus(status);
+  if (statusLabels[normalized]) return statusLabels[normalized];
+
   return String(status ?? "Unknown")
     .trim()
     .replace(/_/g, " ")
@@ -35,10 +98,16 @@ function formatStatus(status) {
 
 export default function StatusBadge({ status, className = "" }) {
   const normalized = normalizeStatus(status);
-  const styles = statusStyles[normalized] || "bg-slate-100 text-slate-600";
+  const style = statusStyles[normalized] || {
+    pill: "bg-slate-100 text-slate-600 ring-1 ring-slate-500/15",
+    dot: "bg-slate-400",
+  };
 
   return (
-    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-bold ${styles} ${className}`}>
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-bold tracking-wide whitespace-nowrap ${style.pill} ${className}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
       {formatStatus(status)}
     </span>
   );

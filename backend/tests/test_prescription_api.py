@@ -1,4 +1,4 @@
-﻿from datetime import datetime, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -131,6 +131,7 @@ def test_create_prescription_success(client, db, records):
             records.patient,
             records.exercise,
             records.assignment,
+            None,
         ],
     )
 
@@ -326,3 +327,73 @@ def test_physiotherapist_cannot_update_another_physios_prescription(
 
     assert response.status_code == 404
     db.commit.assert_not_called()
+
+
+def test_physiotherapist_cannot_update_prescription_without_active_assignment(
+    client, db, records
+):
+    authenticate_as_physiotherapist(records.physiotherapist_user)
+
+    prescription = SimpleNamespace(
+        id=uuid4(),
+        patient_id=records.patient.id,
+        physiotherapist_id=records.physiotherapist.id,
+        exercise_id=records.exercise.id,
+        target_reps=10,
+        target_sets=3,
+        is_active=True,
+        created_at=records.now,
+    )
+
+    configure_queries(
+        db,
+        [
+            prescription,
+            records.physiotherapist,
+            None,
+        ],
+    )
+
+    response = client.patch(
+        f"/api/prescriptions/{prescription.id}",
+        json={"target_reps": 15},
+    )
+
+    assert response.status_code == 403
+    db.commit.assert_not_called()
+
+
+def test_physiotherapist_can_update_prescription_with_active_assignment(
+    client, db, records
+):
+    authenticate_as_physiotherapist(records.physiotherapist_user)
+
+    prescription = SimpleNamespace(
+        id=uuid4(),
+        patient_id=records.patient.id,
+        physiotherapist_id=records.physiotherapist.id,
+        exercise_id=records.exercise.id,
+        target_reps=10,
+        target_sets=3,
+        is_active=True,
+        created_at=records.now,
+    )
+
+    configure_queries(
+        db,
+        [
+            prescription,
+            records.physiotherapist,
+            records.assignment,
+        ],
+    )
+
+    response = client.patch(
+        f"/api/prescriptions/{prescription.id}",
+        json={"target_reps": 15},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["target_reps"] == 15
+    db.commit.assert_called_once()
+

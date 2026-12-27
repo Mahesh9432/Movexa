@@ -6,6 +6,12 @@ export function getPatientDashboard() {
   });
 }
 
+export function getMyProgress() {
+  return apiRequest("/api/patients/me/progress", {
+    method: "GET",
+  });
+}
+
 export function getPhysiotherapistDashboard() {
   return apiRequest("/api/physiotherapists/me/dashboard", {
     method: "GET",

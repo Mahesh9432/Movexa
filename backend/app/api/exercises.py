@@ -1,4 +1,4 @@
-﻿from uuid import UUID
+from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -16,6 +16,7 @@ from app.schemas.exercise import (
 )
 from app.services.exercise_service import (
     create_exercise,
+    delete_exercise,
     get_exercise,
     list_exercises,
     update_exercise,
@@ -76,3 +77,12 @@ def edit_exercise(
     db: Session = Depends(get_db),
 ):
     return update_exercise(db, exercise_id, data)
+
+
+@router.delete("/{exercise_id}")
+def remove_exercise(
+    exercise_id: UUID,
+    current_user: User = Depends(require_verified_physiotherapist),
+    db: Session = Depends(get_db),
+):
+    return delete_exercise(db, exercise_id)

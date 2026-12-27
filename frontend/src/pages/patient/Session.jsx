@@ -1,17 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ExerciseVideo from "../../components/common/ExerciseVideo";
 import {
-    Activity,
     AlertCircle,
-    BookOpen,
-    CalendarDays,
     CheckCircle2,
     ClipboardList,
     Clock3,
     Dumbbell,
-    LogOut,
     RefreshCw,
-    UserRound,
     XCircle,
     BarChart3,
     ChevronDown,
@@ -29,6 +24,7 @@ import {
     completeSession,
 } from "../../api/sessions";
 import { getSessionMetrics, saveSessionMetrics } from "../../api/metrics";
+import PortalShell from "../../components/common/PortalShell";
 import { useAuth } from "../../context/useAuth";
 import CameraCoach from "../../components/session/CameraCoach";
 
@@ -37,16 +33,6 @@ const LEGACY_ACTIVE_SESSION_KEY = "movexa_patient_active_session";
 function getSessionStorageKey(userId) {
     return userId ? `${LEGACY_ACTIVE_SESSION_KEY}:${userId}` : null;
 }
-
-const navItems = [
-    { name: "Dashboard", view: "dashboard", icon: Activity },
-    { name: "My Exercises", view: "exercises", icon: ClipboardList },
-    { name: "Sessions", view: "session", icon: Clock3 },
-    { name: "Exercise Library", view: "library", icon: BookOpen },
-    { name: "Progress", view: "progress", icon: Activity },
-    { name: "Appointments", view: "appointments", icon: CalendarDays },
-    { name: "Profile", view: "profile", icon: UserRound },
-];
 
 function getList(response, key) {
     if (Array.isArray(response)) return response;
@@ -316,9 +302,11 @@ export default function PatientSession({
     onLogout,
     onNavigate,
     initialPrescriptionId = "",
+    autoStart = false,
 }) {
     const { user } = useAuth();
     const sessionStorageKey = getSessionStorageKey(user?.id);
+    const autoStartedRef = useRef(false);
 
     useEffect(() => {
         try {
@@ -610,7 +598,7 @@ export default function PatientSession({
         }
     };
 
-    const handleStartSession = async () => {
+    const handleStartSession = useCallback(async () => {
         setActionError("");
         setSuccessMessage("");
 
@@ -670,7 +658,39 @@ export default function PatientSession({
         } finally {
             setSubmitting(false);
         }
-    };
+    }, [
+        selectedExercise,
+        selectedPrescription,
+        sessionIsOpen,
+        sessionStorageKey,
+    ]);
+
+    // One-click start from My Exercises / Dashboard / Exercise Library.
+    useEffect(() => {
+        if (
+            !autoStart ||
+            autoStartedRef.current ||
+            loading ||
+            restoring ||
+            submitting ||
+            sessionIsOpen ||
+            !selectedPrescription ||
+            String(selectedPrescription.id) !== String(initialPrescriptionId)
+        ) {
+            return;
+        }
+        autoStartedRef.current = true;
+        handleStartSession();
+    }, [
+        autoStart,
+        handleStartSession,
+        initialPrescriptionId,
+        loading,
+        restoring,
+        selectedPrescription,
+        sessionIsOpen,
+        submitting,
+    ]);
 
     const handleFinishSession = async (status) => {
         if (!activeSession?.id) {
@@ -731,72 +751,17 @@ export default function PatientSession({
         }
     };
 
-    const handleNavigation = (view) => {
-        onNavigate?.(view);
-    };
-
     return (
-        <div className="flex min-h-screen bg-[#F4F7FB] text-[#193B62]">
-            <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col justify-between border-r border-[#D9E3ED] bg-white p-6 md:flex">
-                <div>
-                    <div className="mb-8 flex items-center gap-3">
-                        <div className="rounded bg-[#087F73] px-2.5 py-1 text-xs font-bold text-white">
-                            MOVEXA
-                        </div>
-
-                        <span className="text-xs font-bold uppercase tracking-wider text-gray-500">
-                            Patient Portal
-                        </span>
-                    </div>
-
-                    <nav className="space-y-1.5">
-                        {navItems.map((item) => {
-                            const Icon = item.icon;
-
-                            return (
-                                <button
-                                    key={item.view}
-                                    onClick={() => handleNavigation(item.view)}
-                                    className={`flex w-full items-center gap-3 rounded-lg px-3.5 py-2.5 text-left text-xs font-semibold transition-colors ${item.view === "session"
-                                            ? "bg-[#EAF1F8] text-[#087F73]"
-                                            : "text-gray-600 hover:bg-gray-50"
-                                        }`}
-                                >
-                                    <Icon size={16} />
-                                    {item.name}
-                                </button>
-                            );
-                        })}
-                    </nav>
-                </div>
-
-                <button
-                    onClick={onLogout}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50 py-2.5 text-xs font-semibold text-red-600 hover:bg-red-100"
-                >
-                    <LogOut size={15} />
-                    Sign Out
-                </button>
-            </aside>
-
-            <div className="min-w-0 flex-1">
-                <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[#D9E3ED] bg-white px-4 py-3.5 md:px-8">
-                    <div className="text-xs font-medium text-gray-500">
-                        Movexa <span className="mx-2">/</span>
-                        <span className="font-bold text-[#193B62]">
-                            Exercise Session
-                        </span>
-                    </div>
-
-                    <button
-                        onClick={() => handleNavigation("profile")}
-                        className="flex items-center gap-2 text-xs font-semibold text-[#087F73]"
-                    >
-                        <UserRound size={16} />
-                        My Profile
-                    </button>
-                </header>
-                <main className="mx-auto max-w-4xl space-y-6 p-4 md:p-8">
+        <>
+            <PortalShell
+                role="PATIENT"
+                activeView="session"
+                title="Exercise Session"
+                subtitle="Start and review a guided session against your prescriptions"
+                onNavigate={onNavigate}
+                onLogout={onLogout}
+                maxWidth="max-w-4xl"
+            >
                     <section>
                         <p className="text-[10px] font-bold uppercase tracking-wider text-[#087F73]">
                             Guided Rehabilitation
@@ -1250,8 +1215,7 @@ export default function PatientSession({
                             </div>
                         </div>
                     </section>
-                </main>
-            </div>
+            </PortalShell>
 
             {studioOpen && isInProgress && (
                 <CameraCoach
@@ -1276,6 +1240,6 @@ export default function PatientSession({
                     onExit={() => setStudioOpen(false)}
                 />
             )}
-        </div>
+        </>
     );
 }

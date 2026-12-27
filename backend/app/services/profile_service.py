@@ -16,14 +16,23 @@ from app.schemas.physiotherapist import PhysiotherapistUpdate
 
 def _get_assigned_physiotherapist(db: Session, patient: Patient):
     """
-    Return the patient's currently active physiotherapist details.
+    Return the patient's currently active physiotherapist details using a
+    single joined query to minimize database round trips.
 
     Returns None when the patient has no active assignment
     or when the related records are unavailable.
     """
 
-    assignment = (
-        db.query(PatientTherapistAssignment)
+    row = (
+        db.query(PatientTherapistAssignment, Physiotherapist, User)
+        .join(
+            Physiotherapist,
+            Physiotherapist.id == PatientTherapistAssignment.physiotherapist_id,
+        )
+        .join(
+            User,
+            User.id == Physiotherapist.user_id,
+        )
         .filter(
             PatientTherapistAssignment.patient_id == patient.id,
             PatientTherapistAssignment.status == "ACTIVE",
@@ -31,31 +40,10 @@ def _get_assigned_physiotherapist(db: Session, patient: Patient):
         .first()
     )
 
-    if assignment is None:
+    if row is None:
         return None
 
-    if not getattr(assignment, "physiotherapist_id", None):
-        return None
-
-    physiotherapist = (
-        db.query(Physiotherapist)
-        .filter(
-            Physiotherapist.id == assignment.physiotherapist_id
-        )
-        .first()
-    )
-
-    if physiotherapist is None:
-        return None
-
-    physiotherapist_user = (
-        db.query(User)
-        .filter(User.id == physiotherapist.user_id)
-        .first()
-    )
-
-    if physiotherapist_user is None:
-        return None
+    assignment, physiotherapist, physiotherapist_user = row
 
     return {
         "id": str(physiotherapist.id),

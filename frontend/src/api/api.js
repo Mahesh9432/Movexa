@@ -4,14 +4,34 @@ const API_BASE_URL = (
 
 const TOKEN_KEY = "movexa_access_token";
 const UNAUTHORIZED_EVENT = "movexa:unauthorized";
+const CACHE_TTL_MS = 30_000;
+
+const getCache = new Map();
+const inFlightGets = new Map();
+
+export function clearApiCache() {
+  getCache.clear();
+  inFlightGets.clear();
+}
 
 export function getStoredToken() {
   try {
     return window.localStorage.getItem(TOKEN_KEY);
   } catch {
-    // Storage may be unavailable in restricted browser contexts.
     return null;
   }
+}
+
+function getCacheKey(token, path) {
+  const scope = token ? token.slice(-16) : "anon";
+  return `${scope}:${path}`;
+}
+
+export function peekApiCache(path) {
+  const token = getStoredToken();
+  const entry = getCache.get(getCacheKey(token, path));
+  if (!entry) return undefined;
+  return entry.data;
 }
 
 export function storeToken(token) {
@@ -29,6 +49,7 @@ export function storeToken(token) {
 }
 
 export function clearStoredToken() {
+  clearApiCache();
   try {
     window.localStorage.removeItem(TOKEN_KEY);
   } catch {
@@ -50,8 +71,7 @@ function isAuthenticationRequest(path) {
   );
 }
 
-export async function apiRequest(path, options = {}) {
-  const token = getStoredToken();
+async function performRequest(path, options = {}, token = null) {
   const headers = {
     Accept: "application/json",
     ...options.headers,
@@ -82,6 +102,7 @@ export async function apiRequest(path, options = {}) {
   }
 
   if (response.status === 401 && token && !isAuthenticationRequest(path)) {
+    clearApiCache();
     notifyUnauthorized();
   }
 
@@ -114,4 +135,57 @@ export async function apiRequest(path, options = {}) {
   }
 
   return data;
+}
+
+export async function apiRequest(path, options = {}) {
+  const { bypassCache = false, cacheTtlMs = CACHE_TTL_MS, ...fetchOptions } =
+    options;
+  const method = String(fetchOptions.method || "GET").toUpperCase();
+  const token = getStoredToken();
+  const isCacheableGet =
+    method === "GET" &&
+    !fetchOptions.body &&
+    !isAuthenticationRequest(path) &&
+    cacheTtlMs > 0;
+
+  if (method !== "GET") {
+    const result = await performRequest(path, fetchOptions, token);
+    clearApiCache();
+    return result;
+  }
+
+  if (!isCacheableGet) {
+    return performRequest(path, fetchOptions, token);
+  }
+
+  const key = getCacheKey(token, path);
+
+  if (!bypassCache) {
+    const cached = getCache.get(key);
+    if (cached && Date.now() - cached.savedAt < cacheTtlMs) {
+      return cached.data;
+    }
+
+    const existingPromise = inFlightGets.get(key);
+    if (existingPromise) {
+      return existingPromise;
+    }
+  }
+
+  const promise = performRequest(path, fetchOptions, token)
+    .then((data) => {
+      // Only cache if the user hasn't logged out or switched tokens mid-flight.
+      if (getStoredToken() === token) {
+        getCache.set(key, { data, savedAt: Date.now() });
+      }
+      return data;
+    })
+    .finally(() => {
+      if (inFlightGets.get(key) === promise) {
+        inFlightGets.delete(key);
+      }
+    });
+
+  inFlightGets.set(key, promise);
+  return promise;
 }

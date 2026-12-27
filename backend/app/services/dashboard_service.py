@@ -146,15 +146,18 @@ def _session_summary(
 def get_patient_dashboard(db: Session, user: User) -> dict:
     patient = _get_patient(db, user)
 
-    prescriptions = (
+    all_prescriptions = (
         db.query(Prescription)
-        .filter(
-            Prescription.patient_id == patient.id,
-            Prescription.is_active.is_(True),
-        )
+        .filter(Prescription.patient_id == patient.id)
         .order_by(Prescription.created_at.desc())
         .all()
     )
+
+    prescriptions = [
+        prescription
+        for prescription in all_prescriptions
+        if prescription.is_active
+    ]
 
     sessions = (
         db.query(RehabSession)
@@ -165,28 +168,12 @@ def get_patient_dashboard(db: Session, user: User) -> dict:
 
     prescription_map = {
         prescription.id: prescription
-        for prescription in prescriptions
+        for prescription in all_prescriptions
     }
-
-    # Include prescriptions referenced by historical sessions too.
-    all_prescription_ids = list({
-        session.prescription_id for session in sessions
-    } | set(prescription_map.keys()))
-
-    if all_prescription_ids:
-        all_prescriptions = (
-            db.query(Prescription)
-            .filter(Prescription.id.in_(all_prescription_ids))
-            .all()
-        )
-        prescription_map.update({
-            prescription.id: prescription
-            for prescription in all_prescriptions
-        })
 
     exercise_map = _get_prescription_exercises(
         db,
-        list(prescription_map.values()),
+        all_prescriptions,
     )
 
     metrics_map = _get_metrics_by_session(
@@ -471,6 +458,7 @@ def get_physiotherapist_patients(
             continue
 
         results.append({
+            "assignment_id": assignment.id,
             "patient_id": patient.id,
             "user_id": patient_user.id,
             "full_name": patient_user.full_name,
@@ -631,6 +619,98 @@ def get_patient_progress(
             "unable_to_assess_sessions": sum(
                 1 for session in sessions
                 if session.status == "UNABLE_TO_ASSESS"
+            ),
+            **_metric_counts(all_metrics),
+        },
+        "sessions": session_results,
+    }
+
+
+def get_my_progress(db: Session, user: User) -> dict:
+    patient = _get_patient(db, user)
+
+    sessions = (
+        db.query(RehabSession)
+        .filter(RehabSession.patient_id == patient.id)
+        .order_by(RehabSession.started_at.desc())
+        .all()
+    )
+
+    prescriptions = (
+        db.query(Prescription)
+        .filter(Prescription.patient_id == patient.id)
+        .all()
+    )
+
+    prescription_map = {
+        prescription.id: prescription
+        for prescription in prescriptions
+    }
+
+    exercise_map = _get_prescription_exercises(db, prescriptions)
+
+    metrics_map = _get_metrics_by_session(
+        db,
+        [session.id for session in sessions],
+    )
+
+    all_metrics = [
+        metric
+        for session_metrics in metrics_map.values()
+        for metric in session_metrics
+    ]
+
+    session_results = []
+
+    for session in sessions:
+        summary = _session_summary(
+            session,
+            prescription_map,
+            exercise_map,
+            metrics_map,
+        )
+        summary["repetitions_data"] = [
+            {
+                "id": metric.id,
+                "rep_number": metric.rep_number,
+                "assessment_status": metric.assessment_status,
+                "range_of_motion": metric.range_of_motion,
+                "confidence": metric.confidence,
+                "movement_data": metric.movement_data,
+                "compensation_flags": metric.compensation_flags,
+                "detected_issues": metric.detected_issues,
+                "feedback": metric.feedback,
+            }
+            for metric in metrics_map.get(session.id, [])
+        ]
+        session_results.append(summary)
+
+    return {
+        "patient": {
+            "id": patient.id,
+            "user_id": user.id,
+            "full_name": user.full_name,
+            "email": user.email,
+            "phone_number": user.phone_number,
+            "affected_area": patient.affected_area,
+            "injury": patient.injury,
+        },
+        "summary": {
+            "active_prescriptions": sum(
+                1 for p in prescriptions if p.is_active
+            ),
+            "total_sessions": len(sessions),
+            "completed_sessions": sum(
+                1 for s in sessions if s.status == "COMPLETED"
+            ),
+            "in_progress_sessions": sum(
+                1 for s in sessions if s.status == "IN_PROGRESS"
+            ),
+            "incomplete_sessions": sum(
+                1 for s in sessions if s.status == "INCOMPLETE"
+            ),
+            "unable_to_assess_sessions": sum(
+                1 for s in sessions if s.status == "UNABLE_TO_ASSESS"
             ),
             **_metric_counts(all_metrics),
         },

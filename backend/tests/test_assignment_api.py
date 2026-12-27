@@ -129,10 +129,12 @@ def test_patient_without_assignment_receives_null(client, db, records):
 def test_physiotherapist_can_end_own_assignment(client, db, records):
     authenticate_as_physiotherapist(records.physiotherapist_user)
 
+    prescription_query = MagicMock()
     configure_queries(
         db,
         [records.physiotherapist, records.assignment],
     )
+    db.query.side_effect = list(db.query.side_effect) + [prescription_query]
 
     response = client.patch(
         f"/api/assignments/{records.assignment.id}/end"
@@ -142,6 +144,10 @@ def test_physiotherapist_can_end_own_assignment(client, db, records):
     assert response.json()["status"] == "ENDED"
     assert records.assignment.ended_at is not None
 
+    prescription_query.filter.return_value.update.assert_called_once_with(
+        {"is_active": False},
+        synchronize_session=False,
+    )
     db.commit.assert_called_once()
     db.refresh.assert_called_once()
 
