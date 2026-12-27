@@ -18,7 +18,15 @@ from app.main import app
 
 @pytest.fixture
 def db():
-    return MagicMock()
+    mock_db = MagicMock()
+    (
+        mock_db.query.return_value
+        .join.return_value
+        .join.return_value
+        .filter.return_value
+        .first.return_value
+    ) = None
+    return mock_db
 
 
 @pytest.fixture

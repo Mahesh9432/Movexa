@@ -12,6 +12,7 @@ from app.api.prescriptions import router as prescriptions_router
 from app.api.dashboards import router as dashboards_router
 from app.api.admin import router as admin_router
 from app.api.connections import router as connections_router
+from app.api.appointments import router as appointments_router
 
 
 app = FastAPI(
@@ -41,6 +42,7 @@ app.include_router(prescriptions_router)
 app.include_router(dashboards_router)
 app.include_router(admin_router)
 app.include_router(connections_router)
+app.include_router(appointments_router)
 
 
 @app.get("/")

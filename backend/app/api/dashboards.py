@@ -10,6 +10,7 @@ from app.api.dependencies import get_current_user, require_role
 from app.database.connection import get_db
 from app.models.user import User
 from app.services.dashboard_service import (
+    get_my_progress,
     get_patient_dashboard,
     get_patient_progress,
     get_physiotherapist_dashboard,
@@ -98,6 +99,7 @@ class PhysiotherapistDashboardResponse(BaseModel):
 
 
 class PhysiotherapistPatientItem(BaseModel):
+    assignment_id: UUID | None = None
     patient_id: UUID
     user_id: UUID
     full_name: str
@@ -152,6 +154,17 @@ def read_patient_dashboard(
     db: Session = Depends(get_db),
 ):
     return get_patient_dashboard(db, current_user)
+
+
+@router.get(
+    "/patients/me/progress",
+    response_model=PatientProgressResponse,
+)
+def read_my_progress(
+    current_user: User = Depends(require_role("PATIENT")),
+    db: Session = Depends(get_db),
+):
+    return get_my_progress(db, current_user)
 
 
 @router.get(

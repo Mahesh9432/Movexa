@@ -1,4 +1,4 @@
-﻿from uuid import UUID
+from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
@@ -9,6 +9,7 @@ from app.models.patient import Patient
 from app.models.physiotherapist import Physiotherapist
 from app.models.patient_therapist_assignment import PatientTherapistAssignment
 from app.models.prescription import Prescription
+from app.models.rehab_session import RehabSession
 from app.models.user import User
 from app.schemas.prescription import PrescriptionCreate, PrescriptionUpdate
 
@@ -185,6 +186,23 @@ def create_prescription(
             detail="An active patient assignment is required to create a prescription",
         )
 
+    if data.is_active:
+        duplicate = (
+            db.query(Prescription)
+            .filter(
+                Prescription.patient_id == patient.id,
+                Prescription.exercise_id == exercise.id,
+                Prescription.is_active.is_(True),
+            )
+            .first()
+        )
+
+        if duplicate is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This exercise is already in the patient's active prescription plan. Edit its sets and reps instead.",
+            )
+
     prescription = Prescription(
         patient_id=patient.id,
         physiotherapist_id=physiotherapist.id,
@@ -218,7 +236,26 @@ def update_prescription(
     data: PrescriptionUpdate,
 ) -> Prescription:
     prescription = get_prescription(db, user, prescription_id)
+
+    active_assignment = (
+        db.query(PatientTherapistAssignment)
+        .filter(
+            PatientTherapistAssignment.patient_id == prescription.patient_id,
+            PatientTherapistAssignment.physiotherapist_id
+            == prescription.physiotherapist_id,
+            PatientTherapistAssignment.status == "ACTIVE",
+        )
+        .first()
+    )
+
+    if active_assignment is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="An active patient assignment is required to update a prescription",
+        )
+
     updates = data.model_dump(exclude_unset=True)
+    was_active = prescription.is_active
 
     for field, value in updates.items():
         if value is None:
@@ -228,6 +265,23 @@ def update_prescription(
             )
 
         setattr(prescription, field, value)
+
+    if updates.get("is_active") is True and not was_active:
+        duplicate = (
+            db.query(Prescription)
+            .filter(
+                Prescription.patient_id == prescription.patient_id,
+                Prescription.exercise_id == prescription.exercise_id,
+                Prescription.is_active.is_(True),
+                Prescription.id != prescription.id,
+            )
+            .first()
+        )
+        if duplicate is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This exercise is already in the patient's active prescription plan.",
+            )
 
     try:
         db.commit()
@@ -243,3 +297,62 @@ def update_prescription(
         raise
 
     return prescription
+
+
+def delete_prescription(
+    db: Session,
+    user: User,
+    prescription_id: UUID,
+) -> dict:
+    prescription = get_prescription(db, user, prescription_id)
+
+    active_assignment = (
+        db.query(PatientTherapistAssignment)
+        .filter(
+            PatientTherapistAssignment.patient_id == prescription.patient_id,
+            PatientTherapistAssignment.physiotherapist_id
+            == prescription.physiotherapist_id,
+            PatientTherapistAssignment.status == "ACTIVE",
+        )
+        .first()
+    )
+
+    if active_assignment is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="An active patient assignment is required to delete a prescription",
+        )
+
+    has_sessions = (
+        db.query(RehabSession.id)
+        .filter(RehabSession.prescription_id == prescription.id)
+        .first()
+        is not None
+    )
+
+    try:
+        if has_sessions:
+            prescription.is_active = False
+            db.commit()
+            return {
+                "deleted": True,
+                "mode": "hidden",
+                "message": "Exercise deleted from prescription plan. Past session history is preserved.",
+            }
+
+        db.delete(prescription)
+        db.commit()
+        return {
+            "deleted": True,
+            "mode": "hard",
+            "message": "Exercise permanently deleted from prescription plan.",
+        }
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Unable to delete prescription",
+        )
+    except Exception:
+        db.rollback()
+        raise

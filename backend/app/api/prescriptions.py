@@ -1,4 +1,4 @@
-﻿from uuid import UUID
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
@@ -16,6 +16,7 @@ from app.schemas.prescription import (
 )
 from app.services.prescription_service import (
     create_prescription,
+    delete_prescription,
     get_prescription,
     list_prescriptions,
     update_prescription,
@@ -80,3 +81,12 @@ def edit_prescription(
         prescription_id,
         data,
     )
+
+
+@router.delete("/{prescription_id}")
+def remove_prescription(
+    prescription_id: UUID,
+    current_user: User = Depends(require_verified_physiotherapist),
+    db: Session = Depends(get_db),
+):
+    return delete_prescription(db, current_user, prescription_id)

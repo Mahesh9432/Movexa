@@ -10,6 +10,7 @@ from app.models.physiotherapist import Physiotherapist
 from app.models.patient_therapist_assignment import (
     PatientTherapistAssignment,
 )
+from app.models.prescription import Prescription
 from app.models.user import User
 from app.schemas.assignment import AssignmentEnd
 
@@ -108,6 +109,12 @@ def end_assignment(
 
     assignment.status = "ENDED"
     assignment.ended_at = ended_at
+
+    db.query(Prescription).filter(
+        Prescription.patient_id == assignment.patient_id,
+        Prescription.physiotherapist_id == physiotherapist.id,
+        Prescription.is_active.is_(True),
+    ).update({"is_active": False}, synchronize_session=False)
 
     try:
         db.commit()

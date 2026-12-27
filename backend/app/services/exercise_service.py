@@ -1,10 +1,11 @@
-﻿from uuid import UUID
+from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.exercise import Exercise
+from app.models.prescription import Prescription
 from app.schemas.exercise import ExerciseCreate, ExerciseUpdate
 
 
@@ -79,3 +80,41 @@ def update_exercise(
         raise
 
     return exercise
+
+
+def delete_exercise(db: Session, exercise_id: UUID) -> dict:
+    exercise = get_exercise(db, exercise_id)
+
+    in_use = (
+        db.query(Prescription.id)
+        .filter(Prescription.exercise_id == exercise.id)
+        .first()
+        is not None
+    )
+
+    try:
+        if in_use:
+            exercise.is_active = False
+            db.commit()
+            return {
+                "deleted": True,
+                "mode": "hidden",
+                "message": "Exercise deleted from the library. Past session records are preserved.",
+            }
+
+        db.delete(exercise)
+        db.commit()
+        return {
+            "deleted": True,
+            "mode": "hard",
+            "message": "Exercise permanently deleted.",
+        }
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Unable to delete exercise",
+        )
+    except Exception:
+        db.rollback()
+        raise

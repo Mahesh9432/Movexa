@@ -110,15 +110,16 @@ def authenticate_as(user):
     app.dependency_overrides[get_current_user] = lambda: user
 
 
-def configure_queries(db, results):
-    queries = []
+def configure_queries(db, patient_result, joined_result):
+    patient_query = MagicMock()
+    patient_query.filter.return_value.first.return_value = patient_result
 
-    for result in results:
-        query = MagicMock()
-        query.filter.return_value.first.return_value = result
-        queries.append(query)
+    joined_query = MagicMock()
+    joined_query.join.return_value.join.return_value.filter.return_value.first.return_value = (
+        joined_result
+    )
 
-    db.query.side_effect = queries
+    db.query.side_effect = [patient_query, joined_query]
 
 
 def test_patient_profile_returns_assigned_physiotherapist(
@@ -130,12 +131,8 @@ def test_patient_profile_returns_assigned_physiotherapist(
 
     configure_queries(
         db,
-        [
-            records.patient,
-            records.assignment,
-            records.physiotherapist,
-            records.physio_user,
-        ],
+        records.patient,
+        (records.assignment, records.physiotherapist, records.physio_user),
     )
 
     response = client.get("/api/patients/me")
@@ -160,13 +157,7 @@ def test_patient_profile_returns_null_without_active_assignment(
 ):
     authenticate_as(records.patient_user)
 
-    configure_queries(
-        db,
-        [
-            records.patient,
-            None,
-        ],
-    )
+    configure_queries(db, records.patient, None)
 
     response = client.get("/api/patients/me")
 
@@ -181,14 +172,7 @@ def test_patient_profile_returns_null_if_assigned_physio_is_missing(
 ):
     authenticate_as(records.patient_user)
 
-    configure_queries(
-        db,
-        [
-            records.patient,
-            records.assignment,
-            None,
-        ],
-    )
+    configure_queries(db, records.patient, None)
 
     response = client.get("/api/patients/me")
 
