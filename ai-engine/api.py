@@ -21,9 +21,15 @@ class IndividualRep(BaseModel):
     min_knee_angle: float
     max_knee_angle: float
     rom_degrees: float
+    min_hip_angle: Optional[float] = None
+    max_hip_angle: Optional[float] = None
+    hip_rom_degrees: Optional[float] = None
+    max_back_angle: Optional[float] = None
+    squat_depth_category: Optional[str] = None
     duration_seconds: float
     assessment_status: str
     sample_count: int
+    compensation_issues: list[str] = Field(default_factory=list)
 
 # AI result model
 class AIResult(BaseModel):
@@ -32,10 +38,20 @@ class AIResult(BaseModel):
     repetitions: int
     current_phase: str
     knee_angle: Optional[float] = None
+    hip_angle: Optional[float] = None
+    back_angle: Optional[float] = None
+    left_knee_angle: Optional[float] = None
+    right_knee_angle: Optional[float] = None
+    left_hip_angle: Optional[float] = None
+    right_hip_angle: Optional[float] = None
     feedback: str
     session_summary: SessionSummary
     individual_repetitions: list[IndividualRep] = Field(default_factory=list)
     compensation_issues: list[str] = Field(default_factory=list)
+    recording_dir: Optional[str] = None
+    video_path: Optional[str] = None
+    report_path: Optional[str] = None
+    doctor_analytics: Optional[dict] = None
     
 
 
@@ -60,7 +76,15 @@ def health_check():
 def ai_status():
     return {
         "ai_engine": "Active",
-        "exercise_supported": ["Squat"],
+        "exercise_supported": [
+            "Squat",
+            "Shoulder Abduction",
+            "Shoulder Flexion",
+            "Overhead Press",
+            "Elbow Flexion",
+            "Knee Extension",
+            "Hip Abduction",
+        ],
         "pose_detection": "MediaPipe",
         "status": "Ready"
     }

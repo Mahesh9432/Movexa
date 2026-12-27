@@ -31,3 +31,6 @@ Thumbs.db
 # Database backups
 *.dump
 *.backup
+
+# Captured patient session recordings & reports
+ai-engine/recordings/

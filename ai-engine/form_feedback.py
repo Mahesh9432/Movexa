@@ -3,7 +3,7 @@ class FormFeedback:
 
     def __init__(self):
 
-        self.bottom_threshold = 110
+        self.bottom_threshold = 100
         self.standing_threshold = 160
 
     def get_feedback(self, knee_angle, squat_state):
