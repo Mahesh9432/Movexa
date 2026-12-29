@@ -1,328 +1,194 @@
-import assert from "node:assert/strict";
 import test from "node:test";
+import assert from "node:assert/strict";
 
 import {
-  LANDMARKS,
-  OneEuroFilter,
+  EXERCISE_ORDER,
   calculateAngle,
-  calculateAngle2D,
-  calculateAngle3D,
-  createLandmarkSmoother,
-  createRepTracker,
-  detectCompensation,
-  estimateCameraView,
-  pickBestSide,
-  resolveJointConfig,
+  calculateTrunkAngle,
+  checkLandmarks,
+  createAngleSmoother,
+  createFrontViewEstimator,
+  createRehabExerciseAnalyzer,
+  createSquatAnalyzer,
+  detectSquatCompensations,
+  formatRepForBackend,
+  matchExerciseKey,
 } from "./poseAnalysis.js";
 
-function makeLandmarks(defaults = {}) {
-  return Array.from({ length: 33 }, () => ({
-    x: 0.5,
-    y: 0.5,
-    z: 0,
-    visibility: 0.9,
-    presence: 0.9,
-    ...defaults,
-  }));
-}
+test("calculateAngle matches Darshan's 2D and 3D test cases", () => {
+  assert.equal(Math.round(calculateAngle([0, 1], [0, 0], [1, 0]) * 10) / 10, 90.0);
+  assert.equal(Math.round(calculateAngle([-1, 0], [0, 0], [1, 0]) * 10) / 10, 180.0);
+  assert.equal(Math.round(calculateAngle([-1, 0, 0], [0, 0, 0], [1, 1, 0]) * 10) / 10, 135.0);
+  assert.equal(calculateAngle([0, 0], [0, 0], [1, 0]), null);
+  assert.equal(calculateAngle([NaN, 0], [0, 0], [1, 0]), null);
+});
 
-test("OneEuroFilter suppresses stationary jitter and responds quickly to a step", () => {
-  const filter = new OneEuroFilter({ minCutoff: 1.0, beta: 1.5, dCutoff: 1.0 });
-  const noisy = [0.5, 0.53, 0.47, 0.52, 0.48, 0.51, 0.49, 0.52, 0.48, 0.5];
-  const outputs = noisy.map((v, i) => filter.filter(v, i * 33));
+test("calculateTrunkAngle measures inclination in 2D and 3D", () => {
+  assert.equal(calculateTrunkAngle([0, 0], [0, 10]), 0);
+  assert.equal(calculateTrunkAngle([10, 0], [0, 10]), 45);
+  assert.equal(calculateTrunkAngle([0, 0, 10], [0, 10, 0]), 45);
+});
 
-  const variance = (arr) => {
-    const mean = arr.reduce((s, x) => s + x, 0) / arr.length;
-    return arr.reduce((s, x) => s + (x - mean) ** 2, 0) / arr.length;
+test("createAngleSmoother despikes, responds to fast motion, and resets on null", () => {
+  const smoother = createAngleSmoother({ minAlpha: 0.22, maxAlpha: 0.8, speedScale: 12 });
+  assert.equal(smoother.smooth(160), 160);
+  assert.equal(smoother.smooth(160), 160);
+  // Single spike rejected by 3-sample median
+  assert.equal(smoother.smooth(90), 160);
+  // Fast real step responds quickly
+  const stepped = smoother.smooth(100);
+  assert.ok(stepped < 130, `expected fast drop, got ${stepped}`);
+  // Dropout clears history cleanly
+  assert.equal(smoother.smooth(null), null);
+  assert.equal(smoother.smooth(175), 175);
+});
+
+test("checkLandmarks rejects missing, low-visibility, and non-finite points", () => {
+  const pts = [{ x: 0.5, y: 0.5, visibility: 0.9 }, { x: 0.6, y: 0.6, visibility: 0.2 }];
+  assert.equal(checkLandmarks(pts, [0], 0.5), true);
+  assert.equal(checkLandmarks(pts, [0, 1], 0.5), false);
+  assert.equal(checkLandmarks([{ x: NaN, y: 0.5, visibility: 0.9 }], [0], 0.5), false);
+});
+
+test("detectSquatCompensations catches forward lean, asymmetry, hip asymmetry, and hip hinge", () => {
+  assert.deepEqual(
+    detectSquatCompensations({
+      leftKneeAngle: 170,
+      rightKneeAngle: 168,
+      trunkAngle: 10,
+      squatState: "STANDING",
+    }),
+    []
+  );
+  assert.deepEqual(
+    detectSquatCompensations({ leftKneeAngle: 120, rightKneeAngle: 118, trunkAngle: 50 }),
+    ["Excessive Forward Lean"]
+  );
+  assert.deepEqual(
+    detectSquatCompensations({ leftKneeAngle: 100, rightKneeAngle: 125, trunkAngle: 20 }),
+    ["Asymmetrical Squat"]
+  );
+  assert.deepEqual(
+    detectSquatCompensations({
+      leftKneeAngle: 110,
+      rightKneeAngle: 112,
+      trunkAngle: 20,
+      leftHipAngle: 90,
+      rightHipAngle: 112,
+      activeKneeAngle: 110,
+    }),
+    ["Hip Asymmetry"]
+  );
+  assert.deepEqual(
+    detectSquatCompensations({
+      leftKneeAngle: 160,
+      rightKneeAngle: 160,
+      trunkAngle: 35,
+      activeKneeAngle: 160,
+      activeHipAngle: 110,
+      squatState: "STANDING",
+      hipDropRatio: 0.05,
+    }),
+    ["Hip Hinge (Bend Knees)"]
+  );
+});
+
+test("front view estimator calibrates standing baseline and tracks parallel squat depth", () => {
+  const est = createFrontViewEstimator({ calibrationFrames: 5 });
+  const standing = Array.from({ length: 33 }, () => [500, 300]);
+  standing[11] = [440, 200];
+  standing[12] = [560, 200];
+  standing[23] = [460, 380];
+  standing[24] = [540, 380];
+  standing[25] = [460, 520];
+  standing[26] = [540, 520];
+  standing[27] = [460, 660];
+  standing[28] = [540, 660];
+
+  for (let i = 0; i < 5; i += 1) {
+    est.estimate(standing, true, true, true, null);
+  }
+  const resStand = est.estimate(standing, true, true, true, null);
+  assert.equal(resStand.calibrated, true);
+  assert.equal(resStand.leftKnee, 180);
+  assert.equal(resStand.backAngle, 0);
+
+  // Parallel squat: hips drop to knee level (thigh vertical projection -> ~0)
+  const parallel = standing.map((p) => [...p]);
+  parallel[23] = [460, 520];
+  parallel[24] = [540, 520];
+  parallel[11] = [440, 355];
+  parallel[12] = [560, 355];
+  const resPar = est.estimate(parallel, true, true, true, null);
+  assert.ok(resPar.leftKnee >= 85 && resPar.leftKnee <= 95, `expected ~90 knee, got ${resPar.leftKnee}`);
+  assert.ok(resPar.hipDropRatio >= 0.9, `expected hip drop >= 0.9, got ${resPar.hipDropRatio}`);
+});
+
+test("createSquatAnalyzer counts full squat rep with depth category and issues", () => {
+  const sq = createSquatAnalyzer();
+  const seq = [165, 148, 130, 110, 96, 95, 110, 135, 155, 165];
+  let last = null;
+  let t = 0;
+  for (const angle of seq) {
+    const out = sq.analyze({
+      kneeAngle: angle,
+      hipDropRatio: angle < 110 ? 0.5 : 0.1,
+      hipAngle: angle < 110 ? 90 : 170,
+      backAngle: 28,
+      compensationIssues: angle === 95 ? ["Asymmetrical Squat"] : [],
+      nowMs: t,
+    });
+    if (out.newRep) last = out.newRep;
+    t += 120;
+  }
+  assert.equal(sq.getRepCount(), 1);
+  assert.ok(last !== null);
+  assert.equal(last.squat_depth_category, "Normal Squat");
+  assert.equal(last.assessment_status, "ASSESSED");
+  assert.deepEqual(last.compensation_issues, ["Asymmetrical Squat"]);
+
+  const metric = formatRepForBackend({
+    rep: last,
+    repNumber: 1,
+    setNumber: 1,
+    exerciseName: "Squat",
+    angleSource: "SIDE",
+    confidence: 0.91,
+    feedback: "Normal Squat",
+  });
+  assert.equal(metric.range_of_motion, 70);
+  assert.equal(metric.movement_data.squat_depth_category, "Normal Squat");
+  assert.deepEqual(metric.compensation_flags, ["Asymmetrical Squat"]);
+});
+
+test("all 6 non-squat Darshan rehab exercises count reps cleanly", () => {
+  assert.equal(EXERCISE_ORDER.length, 7);
+  const sequences = {
+    "Shoulder Abduction": [18, 40, 70, 95, 95, 60, 20],
+    "Shoulder Flexion": [20, 45, 80, 106, 106, 65, 22],
+    "Overhead Press": [95, 120, 145, 165, 165, 130, 95],
+    "Elbow Flexion": [155, 120, 80, 46, 46, 95, 155],
+    "Knee Extension": [105, 130, 150, 171, 171, 140, 108],
+    "Hip Abduction": [6, 20, 28, 36, 36, 22, 8],
   };
 
-  assert.ok(variance(outputs) < variance(noisy) * 0.4);
-
-  // Fast step movement should converge sharply within a few frames
-  let val = outputs[outputs.length - 1];
-  for (let i = 1; i <= 6; i += 1) {
-    val = filter.filter(0.9, (noisy.length + i) * 33);
+  for (const [name, seq] of Object.entries(sequences)) {
+    const analyzer = createRehabExerciseAnalyzer(name);
+    let t = 0;
+    for (const angle of seq) {
+      analyzer.analyze({ primaryAngle: angle, nowMs: t });
+      t += 120;
+    }
+    assert.equal(analyzer.getRepCount(), 1, `Expected 1 rep for ${name}`);
   }
-  assert.ok(val > 0.82, `Expected fast response > 0.82, got ${val}`);
 });
 
-test("createLandmarkSmoother filters coordinates while preserving visibility and presence", () => {
-  const smoother = createLandmarkSmoother();
-  const lms = makeLandmarks({ x: 0.5, y: 0.5, z: 0.1, visibility: 0.77, presence: 0.88 });
-  const first = smoother.smooth(lms, 0);
-  assert.equal(first[LANDMARKS.LEFT_KNEE].visibility, 0.77);
-  assert.equal(first[LANDMARKS.LEFT_KNEE].presence, 0.88);
-  assert.equal(first[LANDMARKS.LEFT_KNEE].x, 0.5);
-
-  lms[LANDMARKS.LEFT_KNEE] = { x: 0.7, y: 0.5, z: 0.3, visibility: 0.61, presence: 0.64 };
-  const second = smoother.smooth(lms, 33);
-  assert.ok(second[LANDMARKS.LEFT_KNEE].x > 0.5 && second[LANDMARKS.LEFT_KNEE].x < 0.7);
-  assert.equal(second[LANDMARKS.LEFT_KNEE].visibility, 0.61);
-  assert.equal(second[LANDMARKS.LEFT_KNEE].presence, 0.64);
-});
-
-test("calculateAngle2D corrects 16:9 aspect-ratio distortion", () => {
-  const aspect = 16 / 9;
-  // A true 45° diagonal in pixels has dx = 9/16, dy = 1 in normalized coordinates.
-  const a = { x: 9 / 16, y: 1 };
-  const b = { x: 0, y: 0 };
-  const c = { x: 0, y: 1 };
-
-  const uncorrected = calculateAngle(a, b, c, 1);
-  const corrected = calculateAngle2D(a, b, c, aspect);
-
-  assert.ok(Math.abs(uncorrected - 29.36) < 0.2, `uncorrected=${uncorrected}`);
-  assert.ok(Math.abs(corrected - 45) < 0.01, `corrected=${corrected}`);
-
-  assert.equal(
-    calculateAngle2D({ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 1, y: 0 }, aspect),
-    null
-  );
-});
-
-test("calculateAngle3D remains invariant under 3D rotation", () => {
-  const angleXY = calculateAngle3D(
-    { x: 0, y: 1, z: 0 },
-    { x: 0, y: 0, z: 0 },
-    { x: 1, y: 0, z: 0 }
-  );
-  // Rotate the horizontal segment 45° into Z depth
-  const s = Math.SQRT1_2;
-  const angleRotated = calculateAngle3D(
-    { x: 0, y: 1, z: 0 },
-    { x: 0, y: 0, z: 0 },
-    { x: s, y: 0, z: s }
-  );
-  assert.ok(Math.abs(angleXY - 90) < 0.001);
-  assert.ok(Math.abs(angleRotated - 90) < 0.001);
-});
-
-test("estimateCameraView detects front, side, and diagonal views", () => {
-  const knee = resolveJointConfig({ target_joint: "Knee" });
-  const lms = makeLandmarks();
-
-  const frontWorld = makeLandmarks();
-  frontWorld[LANDMARKS.LEFT_SHOULDER] = { x: 0.2, y: -0.3, z: 0 };
-  frontWorld[LANDMARKS.RIGHT_SHOULDER] = { x: -0.2, y: -0.3, z: 0 };
-  assert.equal(
-    estimateCameraView(lms, knee, { worldLandmarks: frontWorld }).view,
-    "front"
-  );
-
-  const sideWorld = makeLandmarks();
-  sideWorld[LANDMARKS.LEFT_SHOULDER] = { x: 0.02, y: -0.3, z: 0.2 };
-  sideWorld[LANDMARKS.RIGHT_SHOULDER] = { x: -0.02, y: -0.3, z: -0.2 };
-  assert.equal(
-    estimateCameraView(lms, knee, { worldLandmarks: sideWorld }).view,
-    "side"
-  );
-
-  const diagWorld = makeLandmarks();
-  diagWorld[LANDMARKS.LEFT_SHOULDER] = { x: 0.14, y: -0.3, z: 0.14 };
-  diagWorld[LANDMARKS.RIGHT_SHOULDER] = { x: -0.14, y: -0.3, z: -0.14 };
-  const diag = estimateCameraView(lms, knee, { worldLandmarks: diagWorld });
-  assert.equal(diag.view, "diagonal");
-  assert.ok(diag.yawDegrees >= 40 && diag.yawDegrees <= 50);
-});
-
-test("pickBestSide gates on presence + visibility and uses 3D on diagonal view in auto mode", () => {
-  const lms = makeLandmarks({ visibility: 0.1, presence: 0.1 });
-  // Left knee has high visibility but low presence -> should be rejected
-  lms[LANDMARKS.LEFT_HIP] = { x: 0.5, y: 0.2, visibility: 0.95, presence: 0.2 };
-  lms[LANDMARKS.LEFT_KNEE] = { x: 0.5, y: 0.5, visibility: 0.95, presence: 0.2 };
-  lms[LANDMARKS.LEFT_ANKLE] = { x: 0.7, y: 0.5, visibility: 0.95, presence: 0.2 };
-
-  // Right knee passes both visibility and presence
-  lms[LANDMARKS.RIGHT_HIP] = { x: 0.5, y: 0.2, visibility: 0.9, presence: 0.9 };
-  lms[LANDMARKS.RIGHT_KNEE] = { x: 0.5, y: 0.5, visibility: 0.9, presence: 0.9 };
-  lms[LANDMARKS.RIGHT_ANKLE] = { x: 0.7, y: 0.8, visibility: 0.9, presence: 0.9 };
-
-  // Diagonal shoulders for auto 3D selection
-  lms[LANDMARKS.LEFT_SHOULDER] = { x: 0.55, y: 0.1, visibility: 0.9, presence: 0.9 };
-  lms[LANDMARKS.RIGHT_SHOULDER] = { x: 0.45, y: 0.1, visibility: 0.9, presence: 0.9 };
-
-  const world = makeLandmarks();
-  world[LANDMARKS.LEFT_SHOULDER] = { x: 0.14, y: -0.4, z: 0.14 };
-  world[LANDMARKS.RIGHT_SHOULDER] = { x: -0.14, y: -0.4, z: -0.14 };
-  world[LANDMARKS.RIGHT_HIP] = { x: 0, y: 0, z: 0 };
-  world[LANDMARKS.RIGHT_KNEE] = { x: 0, y: 0.4, z: 0 };
-  world[LANDMARKS.RIGHT_ANKLE] = { x: 0.2, y: 0.75, z: 0.1 };
-
-  const knee = resolveJointConfig({ target_joint: "Knee" });
-  const chosen = pickBestSide(lms, knee, {
-    aspectRatio: 16 / 9,
-    worldLandmarks: world,
-    angleMode: "auto",
-  });
-
-  assert.equal(chosen.side, "right");
-  assert.equal(chosen.modeUsed, "3d");
-  assert.ok(typeof chosen.angle2D === "number");
-  assert.ok(typeof chosen.angle3D === "number");
-  assert.equal(chosen.cameraView.view, "diagonal");
-
-  // Manual 2D override respected
-  const forced2D = pickBestSide(lms, knee, {
-    aspectRatio: 16 / 9,
-    worldLandmarks: world,
-    angleMode: "2d",
-  });
-  assert.equal(forced2D.modeUsed, "2d");
-  assert.equal(forced2D.angle, forced2D.angle2D);
-});
-
-test("pickBestSide uses torso-relative angle for shoulder elevation", () => {
-  const shoulder = resolveJointConfig({ target_joint: "Shoulder" });
-  const lms = makeLandmarks();
-  // Upright torso centered around x=0.5, arm raised straight out to right (90° from torso).
-  lms[LANDMARKS.LEFT_SHOULDER] = { x: 0.6, y: 0.3, visibility: 0.9, presence: 0.9 };
-  lms[LANDMARKS.RIGHT_SHOULDER] = { x: 0.4, y: 0.3, visibility: 0.9, presence: 0.9 };
-  lms[LANDMARKS.LEFT_HIP] = { x: 0.58, y: 0.65, visibility: 0.9, presence: 0.9 };
-  lms[LANDMARKS.RIGHT_HIP] = { x: 0.42, y: 0.65, visibility: 0.9, presence: 0.9 };
-  lms[LANDMARKS.RIGHT_ELBOW] = { x: 0.2, y: 0.3, visibility: 0.9, presence: 0.9 };
-
-  const res = pickBestSide(lms, shoulder, {
-    preferredSide: "right",
-    aspectRatio: 16 / 9,
-  });
-  assert.equal(res.torsoRelative, true);
-  assert.ok(Math.abs(res.angle2D - 90) < 3, `Expected ~90 deg, got ${res.angle2D}`);
-});
-
-test("detectCompensation flags trunk lean and frontal knee valgus", () => {
-  const lms = makeLandmarks();
-  lms[LANDMARKS.LEFT_SHOULDER] = { x: 0.72, y: 0.2, visibility: 0.9, presence: 0.9 };
-  lms[LANDMARKS.RIGHT_SHOULDER] = { x: 0.82, y: 0.2, visibility: 0.9, presence: 0.9 };
-  lms[LANDMARKS.LEFT_HIP] = { x: 0.3, y: 0.6, visibility: 0.9, presence: 0.9 };
-  lms[LANDMARKS.RIGHT_HIP] = { x: 0.4, y: 0.6, visibility: 0.9, presence: 0.9 };
-
-  const leanComp = detectCompensation(lms, "knee", { aspectRatio: 16 / 9 });
-  assert.equal(leanComp.flags.excessive_trunk_lean, true);
-
-  // Front-view valgus test: person facing camera, left hip on right side of image (x=0.6)
-  // Left knee caves inward strongly toward midline (x=0.51 vs hip-ankle line at 0.6)
-  const valgus = makeLandmarks();
-  valgus[LANDMARKS.LEFT_SHOULDER] = { x: 0.6, y: 0.2, visibility: 0.9, presence: 0.9 };
-  valgus[LANDMARKS.RIGHT_SHOULDER] = { x: 0.4, y: 0.2, visibility: 0.9, presence: 0.9 };
-  valgus[LANDMARKS.LEFT_HIP] = { x: 0.6, y: 0.5, visibility: 0.9, presence: 0.9 };
-  valgus[LANDMARKS.RIGHT_HIP] = { x: 0.4, y: 0.5, visibility: 0.9, presence: 0.9 };
-  valgus[LANDMARKS.LEFT_KNEE] = { x: 0.51, y: 0.7, visibility: 0.9, presence: 0.9 };
-  valgus[LANDMARKS.RIGHT_KNEE] = { x: 0.4, y: 0.7, visibility: 0.9, presence: 0.9 };
-  valgus[LANDMARKS.LEFT_ANKLE] = { x: 0.6, y: 0.9, visibility: 0.9, presence: 0.9 };
-  valgus[LANDMARKS.RIGHT_ANKLE] = { x: 0.4, y: 0.9, visibility: 0.9, presence: 0.9 };
-
-  const valgusComp = detectCompensation(valgus, "knee", {
-    aspectRatio: 1,
-    cameraView: { view: "front" },
-  });
-  assert.equal(valgusComp.flags.possible_knee_valgus, true);
-
-  // Side view should NOT fire frontal knee valgus
-  const sideComp = detectCompensation(valgus, "knee", {
-    aspectRatio: 1,
-    cameraView: { view: "side" },
-  });
-  assert.equal(sideComp.flags.possible_knee_valgus, undefined);
-});
-
-test("createRepTracker debounces single-frame spikes and emits full biomechanics metrics", () => {
-  const config = resolveJointConfig({ target_joint: "Knee" });
-  const tracker = createRepTracker({
-    targetSets: 1,
-    targetReps: 2,
-    jointConfig: config,
-    restSeconds: 0,
-    confirmFrames: 3,
-  });
-
-  // Establish ready state across 3 frames
-  tracker.update({ angle: 165, confidence: 0.9, nowMs: 100 });
-  tracker.update({ angle: 165, confidence: 0.9, nowMs: 200 });
-  let res = tracker.update({ angle: 165, confidence: 0.9, nowMs: 300 });
-  assert.equal(res.snapshot.phase, "ready");
-  assert.equal(res.snapshot.lastEvent.type, "ready");
-
-  // Single-frame noisy spike to 95° should NOT trigger in_rep
-  tracker.update({ angle: 95, confidence: 0.9, nowMs: 400 });
-  res = tracker.update({ angle: 165, confidence: 0.9, nowMs: 500 });
-  assert.equal(res.snapshot.phase, "ready");
-  assert.equal(res.snapshot.totalReps, 0);
-
-  // Valid controlled rep with 3-frame confirmation at peak and return
-  tracker.update({ angle: 140, angle2D: 140, angle3D: 138, confidence: 0.92, nowMs: 1000 });
-  tracker.update({ angle: 100, angle2D: 100, angle3D: 98, confidence: 0.92, nowMs: 1300 });
-  tracker.update({ angle: 95, angle2D: 95, angle3D: 94, confidence: 0.92, nowMs: 1500 });
-  tracker.update({ angle: 95, angle2D: 95, angle3D: 94, confidence: 0.92, nowMs: 1700 });
-  tracker.update({ angle: 125, angle2D: 125, angle3D: 123, confidence: 0.92, nowMs: 2000 });
-  tracker.update({ angle: 162, angle2D: 162, angle3D: 160, confidence: 0.92, nowMs: 2300 });
-  tracker.update({ angle: 165, angle2D: 165, angle3D: 163, confidence: 0.92, nowMs: 2500 });
-  res = tracker.update({ angle: 165, angle2D: 165, angle3D: 163, confidence: 0.92, nowMs: 2700 });
-
-  assert.equal(res.repCompleted.rep_number, 1);
-  assert.equal(res.repCompleted.assessment_status, "ASSESSED");
-  assert.equal(res.repCompleted.range_of_motion, 70);
-  assert.ok(res.repCompleted.movement_data.to_peak_seconds >= 0.6);
-  assert.ok(res.repCompleted.movement_data.from_peak_seconds >= 0.9);
-  assert.ok(res.repCompleted.movement_data.duration_seconds >= 1.6);
-  assert.equal(res.repCompleted.movement_data.rom_2d_degrees, 70);
-  assert.equal(res.repCompleted.movement_data.rom_3d_degrees, 69);
-  assert.ok(res.snapshot.lastEvent.type === "rep" || res.snapshot.lastEvent.type === "warning");
-
-  // Strict RepMetricCreate top-level keys only (extra="forbid" compatibility)
-  assert.deepEqual(Object.keys(res.repCompleted).sort(), [
-    "assessment_status",
-    "compensation_flags",
-    "confidence",
-    "detected_issues",
-    "feedback",
-    "movement_data",
-    "range_of_motion",
-    "rep_number",
-  ]);
-});
-
-test("calibrateStart adapts threshold for limited range of motion and handles UNABLE_TO_ASSESS", () => {
-  const config = resolveJointConfig({ target_joint: "Knee" });
-  const tracker = createRepTracker({
-    targetSets: 1,
-    targetReps: 1,
-    jointConfig: config,
-    confirmFrames: 1,
-  });
-
-  // Patient can only straighten knee to 145° (default startThreshold is 155°)
-  const cal = tracker.calibrateStart(145, 500);
-  assert.equal(cal.ok, true);
-  assert.equal(cal.startThreshold, 137);
-  assert.equal(tracker.getSnapshot().isCalibrated, true);
-
-  tracker.update({ angle: 145, confidence: 0.3, nowMs: 1000 });
-  tracker.update({ angle: 100, confidence: 0.3, nowMs: 1600 });
-  tracker.update({ angle: 100, confidence: 0.3, nowMs: 1900 });
-  const done = tracker.update({ angle: 142, confidence: 0.3, nowMs: 2400 });
-
-  assert.equal(done.repCompleted.rep_number, 1);
-  assert.equal(done.repCompleted.assessment_status, "UNABLE_TO_ASSESS");
-  assert.equal(done.repCompleted.range_of_motion, null);
-  assert.equal(done.snapshot.sessionMode, "completed");
-});
-
-test("resolveJointConfig preserves realistic clinician thresholds and ignores 0-90 knee range", () => {
-  const ignored = resolveJointConfig({
-    name: "Knee Extension",
-    target_joint: "Knee",
-    min_angle_threshold: 0,
-    max_angle_threshold: 90,
-  });
-  assert.equal(ignored.startThreshold, 155);
-  assert.equal(ignored.peakThreshold, 110);
-
-  const custom = resolveJointConfig({
-    name: "Knee Bend",
-    target_joint: "Knee",
-    min_angle_threshold: 70,
-    max_angle_threshold: 170,
-  });
-  assert.equal(custom.startThreshold, 160);
-  assert.equal(custom.peakThreshold, 80);
+test("matchExerciseKey maps prescription names to Darshan's 7 exercises", () => {
+  assert.equal(matchExerciseKey("Bodyweight Squat", "Knee"), "Squat");
+  assert.equal(matchExerciseKey("Seated Knee Extension", "Knee"), "Knee Extension");
+  assert.equal(matchExerciseKey("Lateral Raise", "Shoulder"), "Shoulder Abduction");
+  assert.equal(matchExerciseKey("Front Raise", "Shoulder"), "Shoulder Flexion");
+  assert.equal(matchExerciseKey("Shoulder Press", "Shoulder"), "Overhead Press");
+  assert.equal(matchExerciseKey("Bicep Curl", "Elbow"), "Elbow Flexion");
+  assert.equal(matchExerciseKey("Standing Hip Abduction", "Hip"), "Hip Abduction");
 });

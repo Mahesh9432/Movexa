@@ -1,4 +1,4 @@
-﻿from collections.abc import Mapping
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import ValidationError
@@ -47,6 +47,12 @@ def _adapt_individual_repetitions(
         status = repetition.get("assessment_status")
         rom = repetition.get("rom_degrees")
 
+        rep_issues = repetition.get("compensation_issues")
+        if rep_issues is not None and not isinstance(rep_issues, list):
+            raise AIEngineIntegrationError(
+                "AI repetition compensation_issues must be a list"
+            )
+
         movement_data = {
             "min_knee_angle": repetition.get("min_knee_angle"),
             "max_knee_angle": repetition.get("max_knee_angle"),
@@ -54,6 +60,19 @@ def _adapt_individual_repetitions(
             "duration_seconds": repetition.get("duration_seconds"),
             "sample_count": repetition.get("sample_count"),
         }
+
+        for extra_key in (
+            "min_hip_angle",
+            "max_hip_angle",
+            "hip_rom_degrees",
+            "max_back_angle",
+            "squat_depth_category",
+        ):
+            if repetition.get(extra_key) is not None:
+                movement_data[extra_key] = repetition.get(extra_key)
+
+        if ai_result.get("exercise"):
+            movement_data["exercise"] = ai_result.get("exercise")
 
         if compensation_issues:
             movement_data["session_level"] = {
@@ -69,9 +88,9 @@ def _adapt_individual_repetitions(
                 ),
                 "confidence": None,
                 "movement_data": movement_data,
-                "compensation_flags": None,
-                "detected_issues": None,
-                "feedback": None,
+                "compensation_flags": rep_issues if rep_issues else None,
+                "detected_issues": rep_issues if rep_issues else None,
+                "feedback": repetition.get("squat_depth_category"),
             }
         )
 
