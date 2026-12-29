@@ -1,99 +1,67 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertCircle,
-  Camera,
-  CameraOff,
+  Bug,
   CheckCircle2,
-  Crosshair,
   Eye,
   EyeOff,
   FlipHorizontal2,
-  Pause,
-  Play,
   RefreshCw,
   RotateCcw,
   Save,
-  SlidersHorizontal,
-  SkipForward,
-  Sparkles,
+  Volume2,
+  VolumeX,
   X,
   XCircle,
 } from "lucide-react";
 
 import {
   BODY_CONNECTIONS,
+  EXERCISE_ORDER,
   POSE_MODEL_VARIANTS,
-  createLandmarkSmoother,
-  createRepTracker,
-  detectCompensation,
-  pickBestSide,
-  resolveJointConfig,
+  createFrameAnalyzer,
+  createVoiceCoach,
+  matchExerciseKey,
 } from "../../utils/poseAnalysis";
 
 const MEDIAPIPE_WASM_URL =
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm";
 
-const POINT_MODES = [
-  { id: "full", label: "Full" },
-  { id: "joint", label: "Joint" },
-  { id: "off", label: "Off" },
-];
-
-const ANGLE_MODES = [
-  { id: "auto", label: "Auto (Hybrid)" },
-  { id: "3d", label: "3D World" },
-  { id: "2d", label: "2D Corrected" },
-];
+const OVERLAY_MODES = ["FULL", "POINTS", "OFF"];
+const VIEW_MODES = ["AUTO", "SIDE", "FRONT", "3D"];
 
 function getCameraErrorMessage(err) {
   const name = err?.name || "";
-
   if (name === "NotAllowedError" || name === "PermissionDeniedError") {
     return "Camera permission was denied. Allow camera access in your browser address bar, then retry.";
   }
-
   if (name === "NotFoundError" || name === "DevicesNotFoundError") {
     return "No camera device was detected. Connect a webcam and try again.";
   }
-
   if (name === "NotReadableError" || name === "TrackStartError") {
     return "Your camera is busy in another app (like Zoom or Teams). Close it and try again.";
   }
-
   if (typeof window !== "undefined" && !window.isSecureContext) {
     return "Camera access requires HTTPS or localhost.";
   }
-
   return err?.message || "Unable to start camera and pose analysis.";
 }
 
-function drawRoundedRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  if (typeof ctx.roundRect === "function") {
-    ctx.roundRect(x, y, w, h, r);
-  } else {
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h);
-    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.closePath();
-  }
+function formatElapsed(totalSeconds) {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
 }
 
 function computeCoverTransform(boxW, boxH, videoW, videoH) {
   const videoAspect = videoW / videoH;
   const boxAspect = boxW / boxH;
-
   let renderW;
   let renderH;
   let offsetX;
   let offsetY;
-
   if (boxAspect > videoAspect) {
     renderW = boxW;
     renderH = boxW / videoAspect;
@@ -105,24 +73,47 @@ function computeCoverTransform(boxW, boxH, videoW, videoH) {
     offsetX = (boxW - renderW) / 2;
     offsetY = 0;
   }
-
   return { renderW, renderH, offsetX, offsetY };
 }
 
-function drawPoseOverlay({
+function drawPill(ctx, x, y, text, color, boxW, boxH) {
+  ctx.font = "700 13px system-ui, -apple-system, sans-serif";
+  const padX = 8;
+  const h = 24;
+  const w = ctx.measureText(text).width + padX * 2;
+  const px = Math.min(boxW - w - 8, Math.max(8, x));
+  const py = Math.min(boxH - h - 8, Math.max(8, y));
+
+  ctx.beginPath();
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(px, py, w, h, 8);
+  } else {
+    ctx.rect(px, py, w, h);
+  }
+  ctx.fillStyle = "rgba(8, 15, 28, 0.82)";
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+
+  ctx.fillStyle = "#F8FAFC";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, px + padX, py + h / 2 + 0.5);
+}
+
+function drawDarshanSkeleton({
   ctx,
   boxW,
   boxH,
   videoW,
   videoH,
   landmarks,
-  tracked,
+  frame,
   mirrored,
-  pointsMode,
-  displayAngle,
+  overlayMode,
 }) {
   ctx.clearRect(0, 0, boxW, boxH);
-  if (pointsMode === "off" || !landmarks || landmarks.length < 33) return;
+  if (overlayMode === "OFF" || !landmarks || landmarks.length < 29) return;
 
   const { renderW, renderH, offsetX, offsetY } = computeCoverTransform(
     boxW,
@@ -130,145 +121,168 @@ function drawPoseOverlay({
     videoW,
     videoH
   );
+  const toX = (nx) => offsetX + (mirrored ? 1 - nx : nx) * renderW;
+  const toY = (ny) => offsetY + ny * renderH;
+  const visOk = (i, thresh = 0.5) => (landmarks[i]?.visibility ?? 0) >= thresh;
 
-  const toX = (normX) => offsetX + (mirrored ? 1 - normX : normX) * renderW;
-  const toY = (normY) => offsetY + normY * renderH;
+  const activeSide = frame?.selectedSide;
+  const isSquat = !frame?.rehabConfig;
+  const [ltP, rtP] = frame?.rehabConfig?.primaryTriplets || [
+    [23, 25, 27],
+    [24, 26, 28],
+  ];
+  const activeTriplet =
+    activeSide === "LEFT" ? ltP : activeSide === "RIGHT" ? rtP : null;
 
-  if (pointsMode === "full") {
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
+  // Base body bones
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = "rgba(226, 232, 240, 0.48)";
+  for (const [aIdx, bIdx] of BODY_CONNECTIONS) {
+    if (!visOk(aIdx, 0.45) || !visOk(bIdx, 0.45)) continue;
+    const a = landmarks[aIdx];
+    const b = landmarks[bIdx];
+    ctx.beginPath();
+    ctx.moveTo(toX(a.x), toY(a.y));
+    ctx.lineTo(toX(b.x), toY(b.y));
+    ctx.stroke();
+  }
 
-    for (const [startIdx, endIdx] of BODY_CONNECTIONS) {
-      const a = landmarks[startIdx];
-      const b = landmarks[endIdx];
-      if (!a || !b || (a.visibility ?? 0) < 0.45 || (b.visibility ?? 0) < 0.45) {
-        continue;
-      }
-
+  // Highlight active tracked limb segment in teal
+  if (activeTriplet) {
+    const [i0, i1, i2] = activeTriplet;
+    if (landmarks[i0] && landmarks[i1] && landmarks[i2]) {
+      ctx.lineWidth = 4.6;
+      ctx.strokeStyle = "#14B8A6";
       ctx.beginPath();
-      ctx.moveTo(toX(a.x), toY(a.y));
-      ctx.lineTo(toX(b.x), toY(b.y));
+      ctx.moveTo(toX(landmarks[i0].x), toY(landmarks[i0].y));
+      ctx.lineTo(toX(landmarks[i1].x), toY(landmarks[i1].y));
+      ctx.lineTo(toX(landmarks[i2].x), toY(landmarks[i2].y));
       ctx.stroke();
-    }
-
-    // Body joint dots (shoulders down to toes)
-    for (let i = 11; i < 33; i += 1) {
-      const pt = landmarks[i];
-      if (!pt || (pt.visibility ?? 0) < 0.45) continue;
-
-      ctx.beginPath();
-      ctx.arc(toX(pt.x), toY(pt.y), 4, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
-      ctx.fill();
-      ctx.lineWidth = 1.25;
-      ctx.strokeStyle = "rgba(15, 23, 42, 0.55)";
-      ctx.stroke();
-    }
-
-    // Subtle head reference dots (nose + ears)
-    for (const headIdx of [0, 7, 8]) {
-      const pt = landmarks[headIdx];
-      if (!pt || (pt.visibility ?? 0) < 0.5) continue;
-      ctx.beginPath();
-      ctx.arc(toX(pt.x), toY(pt.y), 2.8, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(226, 232, 240, 0.65)";
-      ctx.fill();
     }
   }
 
-  // Highlight active tracked joint triplet, arc sector, and angle badge
-  if (tracked?.indices) {
-    const [i0, i1, i2] = tracked.indices;
-    const p0 = landmarks[i0];
-    const p1 = landmarks[i1];
-    const p2 = landmarks[i2];
+  // Joint points
+  for (let i = 11; i < 33; i += 1) {
+    if (!visOk(i, 0.45)) continue;
+    const pt = landmarks[i];
+    const isActiveJoint = activeTriplet?.includes(i);
+    ctx.beginPath();
+    ctx.arc(toX(pt.x), toY(pt.y), isActiveJoint ? 6.5 : 3.8, 0, Math.PI * 2);
+    ctx.fillStyle = isActiveJoint ? "#2DD4BF" : "rgba(255,255,255,0.9)";
+    ctx.fill();
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "rgba(15, 23, 42, 0.72)";
+    ctx.stroke();
+  }
 
-    if (p0 && p1 && p2) {
-      const x0 = toX(p0.x);
-      const y0 = toY(p0.y);
-      const x1 = toX(p1.x);
-      const y1 = toY(p1.y);
-      const x2 = toX(p2.x);
-      const y2 = toY(p2.y);
+  if (overlayMode !== "FULL") return;
 
-      // Draw translucent angle wedge at vertex p1
-      const a0 = Math.atan2(y0 - y1, x0 - x1);
-      const a2 = Math.atan2(y2 - y1, x2 - x1);
-      let diff = a2 - a0;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-
-      const arcRadius = Math.max(
-        22,
-        Math.min(48, Math.hypot(x0 - x1, y0 - y1) * 0.28, Math.hypot(x2 - x1, y2 - y1) * 0.28)
+  // Angle pills at left/right primary joints, hip (squat), and trunk
+  const leftVertex = landmarks[ltP[1]];
+  const rightVertex = landmarks[rtP[1]];
+  if (frame?.leftPrimary !== null && leftVertex && visOk(ltP[1], 0.5)) {
+    drawPill(
+      ctx,
+      toX(leftVertex.x) + 12,
+      toY(leftVertex.y) - 12,
+      `${Math.round(frame.leftPrimary)}°`,
+      activeSide === "LEFT" ? "rgba(45,212,191,0.95)" : "rgba(148,163,184,0.55)",
+      boxW,
+      boxH
+    );
+  }
+  if (frame?.rightPrimary !== null && rightVertex && visOk(rtP[1], 0.5)) {
+    drawPill(
+      ctx,
+      toX(rightVertex.x) - 52,
+      toY(rightVertex.y) - 12,
+      `${Math.round(frame.rightPrimary)}°`,
+      activeSide === "RIGHT" ? "rgba(45,212,191,0.95)" : "rgba(148,163,184,0.55)",
+      boxW,
+      boxH
+    );
+  }
+  if (isSquat && frame?.activeSecondary !== null) {
+    const hipIdx = activeSide === "RIGHT" ? 24 : 23;
+    const hp = landmarks[hipIdx];
+    if (hp && visOk(hipIdx, 0.5)) {
+      drawPill(
+        ctx,
+        toX(hp.x) + 12,
+        toY(hp.y) - 24,
+        `Hip ${Math.round(frame.activeSecondary)}°`,
+        "rgba(56,189,248,0.8)",
+        boxW,
+        boxH
       );
-
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.arc(x1, y1, arcRadius, a0, a0 + diff, diff < 0);
-      ctx.closePath();
-      ctx.fillStyle = "rgba(20, 184, 166, 0.24)";
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(x1, y1, arcRadius, a0, a0 + diff, diff < 0);
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = "rgba(94, 234, 212, 0.9)";
-      ctx.stroke();
-
-      // Active limb segments
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = "#14B8A6";
-      ctx.beginPath();
-      ctx.moveTo(x0, y0);
-      ctx.lineTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-
-      // Joint markers
-      for (const [idx, pt] of [
-        [0, p0],
-        [1, p1],
-        [2, p2],
-      ]) {
-        ctx.beginPath();
-        ctx.arc(toX(pt.x), toY(pt.y), idx === 1 ? 8 : 6.5, 0, Math.PI * 2);
-        ctx.fillStyle = idx === 1 ? "#14B8A6" : "#0F766E";
-        ctx.fill();
-        ctx.lineWidth = 2.2;
-        ctx.strokeStyle = "#F0FDFA";
-        ctx.stroke();
-      }
-
-      const angleVal = displayAngle ?? tracked.angle;
-      const label = `${Math.round(angleVal)}°`;
-      ctx.font = "700 15px system-ui, -apple-system, sans-serif";
-      const metrics = ctx.measureText(label);
-      const pillW = metrics.width + 18;
-      const pillH = 28;
-      const pillX = Math.min(boxW - pillW - 10, Math.max(10, x1 + 14));
-      const pillY = Math.min(boxH - pillH - 10, Math.max(10, y1 - 34));
-
-      drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 9);
-      ctx.fillStyle = "rgba(2, 6, 23, 0.82)";
-      ctx.fill();
-      ctx.lineWidth = 1.2;
-      ctx.strokeStyle = "rgba(94, 234, 212, 0.55)";
-      ctx.stroke();
-
-      ctx.fillStyle = "#5EEAD4";
-      ctx.textBaseline = "middle";
-      ctx.fillText(label, pillX + 9, pillY + pillH / 2 + 0.5);
+    }
+  }
+  if (frame?.trunkAngle !== null) {
+    const shL = landmarks[11];
+    const shR = landmarks[12];
+    const hpL = landmarks[23];
+    const hpR = landmarks[24];
+    if (shL && shR && hpL && hpR) {
+      const mx = (shL.x + shR.x + hpL.x + hpR.x) / 4;
+      const my = (shL.y + shR.y + hpL.y + hpR.y) / 4;
+      drawPill(
+        ctx,
+        toX(mx) - 34,
+        toY(my) - 12,
+        `Back ${Math.round(frame.trunkAngle)}°`,
+        frame.trunkAngle > 45 ? "rgba(251,113,133,0.95)" : "rgba(148,163,184,0.55)",
+        boxW,
+        boxH
+      );
     }
   }
 }
 
+function AngleSparkline({ values }) {
+  const valid = values.filter((v) => typeof v === "number" && Number.isFinite(v));
+  if (valid.length < 2) {
+    return (
+      <div className="h-10 flex items-center justify-center text-[10px] text-slate-400/80 border border-white/10 rounded-lg bg-slate-950/40">
+        Waiting for motion…
+      </div>
+    );
+  }
+  const w = 180;
+  const h = 40;
+  const min = Math.min(...valid, 0);
+  const max = Math.max(...valid, min + 10);
+  const range = Math.max(10, max - min);
+  const points = values
+    .map((v, idx) => {
+      if (v === null || v === undefined || !Number.isFinite(v)) return null;
+      const x = (idx / Math.max(1, values.length - 1)) * w;
+      const y = h - ((v - min) / range) * (h - 6) - 3;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <svg
+      viewBox={`0 0 ${w} ${h}`}
+      className="w-full h-10 rounded-lg bg-slate-950/45 border border-white/10"
+      aria-label="Live angle trend"
+    >
+      <polyline
+        fill="none"
+        stroke="#2DD4BF"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={points}
+      />
+    </svg>
+  );
+}
+
 export default function CameraCoach({
-  sessionId,
   exercise,
   exerciseName,
   targetSets = 3,
@@ -277,1117 +291,658 @@ export default function CameraCoach({
   unsavedCount = 0,
   savingReps = false,
   submitting = false,
-  restSeconds = 15,
   onRepRecorded,
   onAllSetsComplete,
   onSaveReps,
   onFinishSession,
   onExit,
 }) {
-  const containerRef = useRef(null);
+  const initialExerciseKey = useMemo(
+    () => matchExerciseKey(exercise?.name || exerciseName, exercise?.target_joint),
+    [exercise?.name, exercise?.target_joint, exerciseName]
+  );
+
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const landmarkerRef = useRef(null);
-  const modelLoadSeqRef = useRef(0);
   const rafRef = useRef(null);
   const lastVideoTimeRef = useRef(-1);
-  const lastTimestampRef = useRef(0);
-  const allSetsNotifiedRef = useRef(false);
-  const mountedRef = useRef(true);
-  const toastSeqRef = useRef(0);
-  const lastTrackerEventIdRef = useRef(0);
-  const fpsWindowRef = useRef({ frames: 0, sinceMs: 0 });
-  const lastModeUsedRef = useRef(null);
+  const lastUiUpdateRef = useRef(0);
+  const fpsWindowRef = useRef([]);
+  const angleHistoryRef = useRef([]);
+  const sessionStartRef = useRef(0);
+  const completedNotifiedRef = useRef(false);
 
-  const preferredSideRef = useRef("auto");
-  const angleModeRef = useRef("auto");
-  const pointsModeRef = useRef("full");
-  const modelVariantRef = useRef("full");
-  const pausedRef = useRef(false);
-  const mirroredRef = useRef(true);
-  const onRepRecordedRef = useRef(onRepRecorded);
-  const onAllSetsCompleteRef = useRef(onAllSetsComplete);
+  const analyzerRef = useRef(null);
+  const voiceRef = useRef(null);
 
-  const jointConfig = useMemo(
-    () => resolveJointConfig(exercise),
-    [exercise]
-  );
-
-  const imageSmootherRef = useRef(null);
-  const worldSmootherRef = useRef(null);
-  const getSmoothers = useCallback(() => {
-    if (imageSmootherRef.current === null) {
-      imageSmootherRef.current = createLandmarkSmoother({
-        minCutoff: 1.15,
-        beta: 1.6,
-        zMinCutoff: 0.7,
-        zBeta: 1.0,
-      });
-    }
-    if (worldSmootherRef.current === null) {
-      worldSmootherRef.current = createLandmarkSmoother({
-        minCutoff: 1.05,
-        beta: 1.5,
-        zMinCutoff: 0.55,
-        zBeta: 0.9,
-      });
-    }
-    return {
-      imageSmoother: imageSmootherRef.current,
-      worldSmoother: worldSmootherRef.current,
-    };
-  }, []);
-
-  const initialRepCountRef = useRef(existingRepCount);
-  const trackerRef = useRef(null);
-  const getTracker = useCallback(() => {
-    if (trackerRef.current === null) {
-      trackerRef.current = createRepTracker({
-        targetSets,
-        targetReps,
-        jointConfig,
-        restSeconds,
-        existingRepCount: initialRepCountRef.current,
-      });
-    }
-    return trackerRef.current;
-  }, [targetSets, targetReps, jointConfig, restSeconds]);
-
-  const [cameraActive, setCameraActive] = useState(false);
-  const [starting, setStarting] = useState(false);
-  const [modelVariant, setModelVariant] = useState("full");
-  const [modelStatus, setModelStatus] = useState("idle"); // idle | loading | ready | error
-  const [modelError, setModelError] = useState("");
-  const [cameraError, setCameraError] = useState("");
-  const [paused, setPaused] = useState(false);
+  const [modelVariant, setModelVariant] = useState("lite");
+  const [overlayMode, setOverlayMode] = useState("FULL");
+  const [viewMode, setViewMode] = useState("AUTO");
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [mirrored, setMirrored] = useState(true);
-  const [pointsMode, setPointsMode] = useState("full"); // full | joint | off
-  const [angleMode, setAngleMode] = useState("auto"); // auto | 3d | 2d
-  const [preferredSide, setPreferredSide] = useState("auto");
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [trackedSideLabel, setTrackedSideLabel] = useState("");
-  const [lowVisibility, setLowVisibility] = useState(false);
-  const [fps, setFps] = useState(0);
-  const [toasts, setToasts] = useState([]);
+  const [showDebug, setShowDebug] = useState(false);
+  const [activeExerciseKey, setActiveExerciseKey] = useState(initialExerciseKey);
 
-  const [snapshot, setSnapshot] = useState(() =>
-    createRepTracker({
+  const [status, setStatus] = useState("loading"); // loading | ready | error
+  const [errorMessage, setErrorMessage] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
+
+  const [hud, setHud] = useState({
+    poseDetected: false,
+    isConfident: false,
+    frontCalibrating: false,
+    calibrationProgress: 0,
+    phase: "STANDING",
+    repCount: 0,
+    setNumber: 1,
+    repsInSet: 0,
+    selectedSide: null,
+    angleSource: "AUTO",
+    leftPrimary: null,
+    rightPrimary: null,
+    activePrimary: null,
+    activeSecondary: null,
+    trunkAngle: null,
+    leftVisAvg: 0,
+    rightVisAvg: 0,
+    compensationIssues: [],
+    feedbackText: "Starting Darshan AI camera…",
+    lastRep: null,
+    voiceCaption: null,
+    fps: 0,
+    elapsed: 0,
+    history: [],
+    allSetsComplete: false,
+  });
+
+  // Keep latest callbacks/settings in refs so the rAF loop never restarts unnecessarily.
+  const callbacksRef = useRef({ onRepRecorded, onAllSetsComplete });
+  const overlayRef = useRef(overlayMode);
+  const mirroredRef = useRef(mirrored);
+  useEffect(() => {
+    callbacksRef.current = { onRepRecorded, onAllSetsComplete };
+    overlayRef.current = overlayMode;
+    mirroredRef.current = mirrored;
+  }, [onRepRecorded, onAllSetsComplete, overlayMode, mirrored]);
+
+  // Initialize analyzer & voice coach once
+  useEffect(() => {
+    analyzerRef.current = createFrameAnalyzer({
+      exerciseKey: initialExerciseKey,
+      viewMode: "AUTO",
+      visibilityThreshold: 0.5,
       targetSets,
       targetReps,
-      jointConfig,
-      restSeconds,
       existingRepCount,
-    }).getSnapshot()
-  );
-
-  const pushToast = useCallback((type, title, message) => {
-    toastSeqRef.current += 1;
-    const id = toastSeqRef.current;
-    setToasts((prev) => [{ id, type, title, message }, ...prev].slice(0, 3));
-    setTimeout(() => {
-      if (!mountedRef.current) return;
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3400);
-  }, []);
-
-  useEffect(() => {
-    preferredSideRef.current = preferredSide;
-  }, [preferredSide]);
-
-  useEffect(() => {
-    angleModeRef.current = angleMode;
-  }, [angleMode]);
-
-  useEffect(() => {
-    modelVariantRef.current = modelVariant;
-  }, [modelVariant]);
-
-  useEffect(() => {
-    pointsModeRef.current = pointsMode;
-    if (pointsMode === "off" && canvasRef.current) {
-      const ctx = canvasRef.current.getContext("2d");
-      if (ctx) {
-        ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-      }
-    }
-  }, [pointsMode]);
-
-  useEffect(() => {
-    pausedRef.current = paused;
-  }, [paused]);
-
-  useEffect(() => {
-    mirroredRef.current = mirrored;
-  }, [mirrored]);
-
-  useEffect(() => {
-    onRepRecordedRef.current = onRepRecorded;
-    onAllSetsCompleteRef.current = onAllSetsComplete;
-  }, [onRepRecorded, onAllSetsComplete]);
-
-  // Lock page scrolling while full-screen studio is open.
-  useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, []);
-
-  // Keyboard shortcuts: Esc closes settings popover first, then exits studio cleanly.
-  useEffect(() => {
-    const handleKeyDown = (event) => {
-      if (event.key === "Escape") {
-        if (settingsOpen) {
-          setSettingsOpen(false);
-        } else {
-          onExit?.();
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [settingsOpen, onExit]);
-
-  const stopEverything = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-
-    if (canvasRef.current) {
-      const ctx = canvasRef.current.getContext("2d");
-      if (ctx) {
-        ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-      }
-    }
-
-    setCameraActive(false);
-    setFps(0);
-  }, []);
-
-  const loadLandmarker = useCallback(async (variantId = "full", forceReload = false) => {
-    const variant = POSE_MODEL_VARIANTS[variantId] || POSE_MODEL_VARIANTS.full;
-
-    if (!forceReload && landmarkerRef.current) {
-      return landmarkerRef.current;
-    }
-
-    const loadSeq = modelLoadSeqRef.current + 1;
-    modelLoadSeqRef.current = loadSeq;
-    setModelStatus("loading");
-    setModelError("");
-
-    try {
-      const { FilesetResolver, PoseLandmarker } = await import(
-        "@mediapipe/tasks-vision"
-      );
-      const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
-
-      const createWithDelegate = (delegate) =>
-        PoseLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: variant.url,
-            delegate,
-          },
-          runningMode: "VIDEO",
-          numPoses: 1,
-          minPoseDetectionConfidence: 0.55,
-          minPosePresenceConfidence: 0.55,
-          minTrackingConfidence: 0.55,
-        });
-
-      let instance;
-      try {
-        instance = await createWithDelegate("GPU");
-      } catch {
-        // Fallback to CPU delegate on devices where WebGL/GPU initialization fails.
-        instance = await createWithDelegate("CPU");
-      }
-
-      if (!mountedRef.current || modelLoadSeqRef.current !== loadSeq) {
-        instance.close?.();
-        return null;
-      }
-
-      if (landmarkerRef.current) {
-        landmarkerRef.current.close?.();
-      }
-      landmarkerRef.current = instance;
-      const { imageSmoother, worldSmoother } = getSmoothers();
-      imageSmoother.reset();
-      worldSmoother.reset();
-      setModelStatus("ready");
-      return instance;
-    } catch (err) {
-      if (mountedRef.current && modelLoadSeqRef.current === loadSeq) {
-        setModelStatus("error");
-        setModelError(
-          err?.message || "Failed to load the pose estimation model."
-        );
-      }
-      throw err;
-    }
-  }, [getSmoothers]);
-
-  const handleModelChange = async (nextVariant) => {
-    if (nextVariant === modelVariant && modelStatus === "ready") return;
-    setModelVariant(nextVariant);
-    modelVariantRef.current = nextVariant;
-    const meta = POSE_MODEL_VARIANTS[nextVariant];
-    pushToast("info", `Switching to ${meta.label}`, `Downloading ${meta.sizeLabel} model...`);
-    try {
-      await loadLandmarker(nextVariant, true);
-      if (mountedRef.current) {
-        pushToast("ready", `${meta.label} Ready`, meta.description);
-      }
-    } catch {
-      if (mountedRef.current) {
-        pushToast("warning", "Model load failed", "Check your internet connection and retry.");
-      }
-    }
-  };
-
-  const runLoop = useCallback(() => {
-    fpsWindowRef.current = { frames: 0, sinceMs: performance.now() };
-
-    const loop = () => {
-      if (!mountedRef.current || !streamRef.current) return;
-
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      const container = containerRef.current;
-      const landmarker = landmarkerRef.current;
-
-      if (
-        video &&
-        canvas &&
-        container &&
-        landmarker &&
-        video.readyState >= 2 &&
-        video.videoWidth > 0 &&
-        video.videoHeight > 0
-      ) {
-        const boxW = Math.max(1, container.clientWidth);
-        const boxH = Math.max(1, container.clientHeight);
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const targetW = Math.round(boxW * dpr);
-        const targetH = Math.round(boxH * dpr);
-
-        if (canvas.width !== targetW || canvas.height !== targetH) {
-          canvas.width = targetW;
-          canvas.height = targetH;
-        }
-
-        if (video.currentTime !== lastVideoTimeRef.current) {
-          lastVideoTimeRef.current = video.currentTime;
-          const nowMs = Date.now();
-          const perfNow = performance.now();
-          const frameTs = Math.max(
-            lastTimestampRef.current + 1,
-            Math.round(perfNow)
-          );
-          lastTimestampRef.current = frameTs;
-
-          // Update live FPS counter roughly every 600ms
-          fpsWindowRef.current.frames += 1;
-          const elapsed = perfNow - fpsWindowRef.current.sinceMs;
-          if (elapsed >= 600) {
-            setFps(Math.round((fpsWindowRef.current.frames * 1000) / elapsed));
-            fpsWindowRef.current = { frames: 0, sinceMs: perfNow };
-          }
-
-          let rawImageLandmarks;
-          let rawWorldLandmarks;
-          try {
-            const result = landmarker.detectForVideo(video, frameTs);
-            rawImageLandmarks = result?.landmarks?.[0] || null;
-            rawWorldLandmarks = result?.worldLandmarks?.[0] || null;
-          } catch {
-            // Skip occasional transient frame errors without crashing the loop.
-            rawImageLandmarks = null;
-            rawWorldLandmarks = null;
-          }
-
-          const { imageSmoother, worldSmoother } = getSmoothers();
-          let landmarks = null;
-          let worldLandmarks = null;
-
-          if (rawImageLandmarks) {
-            landmarks = imageSmoother.smooth(rawImageLandmarks, perfNow);
-            worldLandmarks = rawWorldLandmarks
-              ? worldSmoother.smooth(rawWorldLandmarks, perfNow)
-              : null;
-          } else {
-            imageSmoother.reset();
-            worldSmoother.reset();
-          }
-
-          const aspectRatio = video.videoWidth / video.videoHeight;
-          const tracked = landmarks
-            ? pickBestSide(landmarks, jointConfig, {
-                preferredSide: preferredSideRef.current,
-                minVisibility: 0.5,
-                minPresence: 0.5,
-                aspectRatio,
-                worldLandmarks,
-                angleMode: angleModeRef.current,
-                previousMode: lastModeUsedRef.current,
-              })
-            : null;
-
-          let nextSnapshot = null;
-          if (!pausedRef.current) {
-            const tracker = getTracker();
-            if (tracked) {
-              lastModeUsedRef.current = tracked.modeUsed;
-              setLowVisibility(false);
-              setTrackedSideLabel(
-                `${tracked.side === "left" ? "Left" : "Right"} ${jointConfig.label}`
-              );
-              const compensation = detectCompensation(landmarks, jointConfig.key, {
-                aspectRatio,
-                worldLandmarks,
-                cameraView: tracked.cameraView,
-              });
-              const { repCompleted, snapshot: updated } = tracker.update({
-                angle: tracked.angle,
-                angle2D: tracked.angle2D,
-                angle3D: tracked.angle3D,
-                modeUsed: tracked.modeUsed,
-                divergenceDeg: tracked.divergenceDeg,
-                cameraView: tracked.cameraView,
-                torsoRelative: tracked.torsoRelative,
-                aspectRatio,
-                confidence: tracked.confidence,
-                side: tracked.side,
-                compensation,
-                nowMs,
-              });
-
-              nextSnapshot = updated;
-              setSnapshot(updated);
-
-              if (
-                updated.lastEvent &&
-                updated.lastEvent.id !== lastTrackerEventIdRef.current
-              ) {
-                lastTrackerEventIdRef.current = updated.lastEvent.id;
-                pushToast(
-                  updated.lastEvent.type,
-                  updated.lastEvent.title,
-                  updated.lastEvent.message
-                );
-              }
-
-              if (repCompleted) {
-                onRepRecordedRef.current?.(repCompleted, updated.recordedReps);
-              }
-
-              if (
-                updated.sessionMode === "completed" &&
-                !allSetsNotifiedRef.current
-              ) {
-                allSetsNotifiedRef.current = true;
-                onAllSetsCompleteRef.current?.(updated.recordedReps);
-              }
-            } else {
-              setLowVisibility(true);
-              const ticked = tracker.tick(nowMs);
-              nextSnapshot = ticked;
-              setSnapshot(ticked);
-            }
-          }
-
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.save();
-            ctx.scale(dpr, dpr);
-            drawPoseOverlay({
-              ctx,
-              boxW,
-              boxH,
-              videoW: video.videoWidth,
-              videoH: video.videoHeight,
-              landmarks,
-              tracked,
-              mirrored: mirroredRef.current,
-              pointsMode: pointsModeRef.current,
-              displayAngle: nextSnapshot?.smoothedAngle ?? tracked?.angle,
-            });
-            ctx.restore();
-          }
-        }
-      }
-
-      rafRef.current = requestAnimationFrame(loop);
-    };
-
-    rafRef.current = requestAnimationFrame(loop);
-  }, [getSmoothers, getTracker, jointConfig, pushToast]);
-
-  const startCameraAndAI = useCallback(async () => {
-    setCameraError("");
-    setStarting(true);
-
-    try {
-      if (!navigator?.mediaDevices?.getUserMedia) {
-        throw new Error(
-          "Your browser does not support webcam access here. Use Chrome, Edge, or Firefox on localhost or HTTPS."
-        );
-      }
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: "user",
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
-
-      if (!mountedRef.current) {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-
-      setCameraActive(true);
-      await loadLandmarker(modelVariantRef.current, false);
-
-      if (mountedRef.current && streamRef.current) {
-        lastVideoTimeRef.current = -1;
-        runLoop();
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        setCameraError(getCameraErrorMessage(err));
-        stopEverything();
-      }
-    } finally {
-      if (mountedRef.current) {
-        setStarting(false);
-      }
-    }
-  }, [loadLandmarker, runLoop, stopEverything]);
-
-  // Auto-start camera and AI pose tracker once when full-screen studio mounts.
-  useEffect(() => {
-    mountedRef.current = true;
-    const timer = setTimeout(() => {
-      if (mountedRef.current) {
-        startCameraAndAI();
-      }
-    }, 0);
+    });
+    voiceRef.current = createVoiceCoach({ enabled: true });
+    sessionStartRef.current = performance.now();
 
     return () => {
-      mountedRef.current = false;
-      clearTimeout(timer);
-      stopEverything();
+      voiceRef.current?.close();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const cycleExercise = useCallback(() => {
+    const nextIdx = (EXERCISE_ORDER.indexOf(activeExerciseKey) + 1) % EXERCISE_ORDER.length;
+    const nextKey = EXERCISE_ORDER[nextIdx];
+    setActiveExerciseKey(nextKey);
+    angleHistoryRef.current = [];
+    completedNotifiedRef.current = false;
+    analyzerRef.current?.reset({ newExercise: nextKey, keepBackendCounter: true });
+    voiceRef.current?.resetSession();
+    voiceRef.current?.speak(nextKey, `ex_${nextKey}`, { force: true, interrupt: true });
+  }, [activeExerciseKey]);
+
+  const cycleViewMode = useCallback(() => {
+    setViewMode((prev) => {
+      const next = VIEW_MODES[(VIEW_MODES.indexOf(prev) + 1) % VIEW_MODES.length];
+      analyzerRef.current?.setViewMode(next);
+      return next;
+    });
+  }, []);
+
+  const cycleOverlay = useCallback(() => {
+    setOverlayMode((prev) => OVERLAY_MODES[(OVERLAY_MODES.indexOf(prev) + 1) % OVERLAY_MODES.length]);
+  }, []);
+
+  const toggleVoice = useCallback(() => {
+    setVoiceEnabled((prev) => {
+      const next = !prev;
+      voiceRef.current?.setEnabled(next);
+      if (next) {
+        voiceRef.current?.speak("Voice on", "voice_toggle", { force: true, interrupt: true });
+      }
+      return next;
+    });
+  }, []);
+
+  const handleReset = useCallback(() => {
+    angleHistoryRef.current = [];
+    completedNotifiedRef.current = false;
+    analyzerRef.current?.reset({ newExercise: activeExerciseKey, keepBackendCounter: true });
+    voiceRef.current?.resetSession();
+  }, [activeExerciseKey]);
+
+  // Keyboard shortcuts matching Darshan's camera.py
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.target?.tagName === "INPUT" || event.target?.tagName === "SELECT") return;
+      const k = event.key.toLowerCase();
+      if (k === "a") cycleOverlay();
+      else if (k === "m") cycleViewMode();
+      else if (k === "v") toggleVoice();
+      else if (k === "e") cycleExercise();
+      else if (k === "d") setShowDebug((v) => !v);
+      else if (k === "r") handleReset();
+      else if (event.key === "Escape") onExit?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cycleExercise, cycleOverlay, cycleViewMode, handleReset, onExit, toggleVoice]);
+
+  // Load MediaPipe PoseLandmarker + webcam stream and run Darshan's analysis loop
+  useEffect(() => {
+    let cancelled = false;
+
+    const cleanup = () => {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
       if (landmarkerRef.current) {
-        landmarkerRef.current.close?.();
+        try {
+          landmarkerRef.current.close();
+        } catch {
+          // ignore close errors
+        }
         landmarkerRef.current = null;
       }
     };
-  }, [sessionId, startCameraAndAI, stopEverything]);
 
-  // Keep rest countdown ticking even when the person steps out of frame.
-  useEffect(() => {
-    if (snapshot.sessionMode !== "resting") return undefined;
+    const start = async () => {
+      setStatus("loading");
+      setErrorMessage("");
+      lastVideoTimeRef.current = -1;
 
-    const interval = setInterval(() => {
-      const ticked = getTracker().tick(Date.now());
-      setSnapshot(ticked);
-      if (
-        ticked.lastEvent &&
-        ticked.lastEvent.id !== lastTrackerEventIdRef.current
-      ) {
-        lastTrackerEventIdRef.current = ticked.lastEvent.id;
-        pushToast(
-          ticked.lastEvent.type,
-          ticked.lastEvent.title,
-          ticked.lastEvent.message
-        );
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error("Your browser does not support webcam access.");
+        }
+
+        const [visionModule, stream] = await Promise.all([
+          import("@mediapipe/tasks-vision"),
+          navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: "user",
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          }),
+        ]);
+
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        await video.play();
+
+        const { FilesetResolver, PoseLandmarker } = visionModule;
+        const fileset = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
+        const variantCfg = POSE_MODEL_VARIANTS[modelVariant] || POSE_MODEL_VARIANTS.lite;
+
+        let landmarker;
+        try {
+          landmarker = await PoseLandmarker.createFromOptions(fileset, {
+            baseOptions: { modelAssetPath: variantCfg.url, delegate: "GPU" },
+            runningMode: "VIDEO",
+            numPoses: 1,
+            minPoseDetectionConfidence: 0.6,
+            minPosePresenceConfidence: 0.6,
+            minTrackingConfidence: 0.6,
+          });
+        } catch {
+          landmarker = await PoseLandmarker.createFromOptions(fileset, {
+            baseOptions: { modelAssetPath: variantCfg.url, delegate: "CPU" },
+            runningMode: "VIDEO",
+            numPoses: 1,
+            minPoseDetectionConfidence: 0.6,
+            minPosePresenceConfidence: 0.6,
+            minTrackingConfidence: 0.6,
+          });
+        }
+
+        if (cancelled) {
+          landmarker.close();
+          return;
+        }
+
+        landmarkerRef.current = landmarker;
+        setStatus("ready");
+
+        const loop = () => {
+          if (cancelled) return;
+          const v = videoRef.current;
+          const c = canvasRef.current;
+          const lm = landmarkerRef.current;
+          const analyzer = analyzerRef.current;
+
+          if (v && c && lm && analyzer && v.readyState >= 2 && v.videoWidth > 0) {
+            if (v.currentTime !== lastVideoTimeRef.current) {
+              lastVideoTimeRef.current = v.currentTime;
+              const nowMs = performance.now();
+
+              const box = c.getBoundingClientRect();
+              const dpr = Math.min(window.devicePixelRatio || 1, 2);
+              const nextW = Math.max(1, Math.round(box.width * dpr));
+              const nextH = Math.max(1, Math.round(box.height * dpr));
+              if (c.width !== nextW || c.height !== nextH) {
+                c.width = nextW;
+                c.height = nextH;
+              }
+
+              const result = lm.detectForVideo(v, nowMs);
+              const landmarks = result?.landmarks?.[0] || null;
+              const worldLandmarks = result?.worldLandmarks?.[0] || null;
+
+              const frame = analyzer.processFrame({
+                landmarks,
+                worldLandmarks,
+                width: v.videoWidth,
+                height: v.videoHeight,
+                nowMs,
+              });
+
+              const ctx = c.getContext("2d");
+              if (ctx) {
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                drawDarshanSkeleton({
+                  ctx,
+                  boxW: box.width,
+                  boxH: box.height,
+                  videoW: v.videoWidth,
+                  videoH: v.videoHeight,
+                  landmarks,
+                  frame,
+                  mirrored: mirroredRef.current,
+                  overlayMode: overlayRef.current,
+                });
+              }
+
+              // Track FPS smoothly
+              const win = fpsWindowRef.current;
+              win.push(nowMs);
+              while (win.length > 0 && nowMs - win[0] > 1000) win.shift();
+
+              angleHistoryRef.current.push(frame.activePrimary);
+              if (angleHistoryRef.current.length > 60) angleHistoryRef.current.shift();
+
+              voiceRef.current?.update(frame, nowMs);
+
+              if (frame.newRepMetric) {
+                callbacksRef.current.onRepRecorded?.(frame.newRepMetric);
+              }
+              if (frame.allSetsComplete && !completedNotifiedRef.current) {
+                completedNotifiedRef.current = true;
+                callbacksRef.current.onAllSetsComplete?.();
+              }
+
+              if (nowMs - lastUiUpdateRef.current >= 90 || frame.newRepMetric) {
+                lastUiUpdateRef.current = nowMs;
+                setHud({
+                  poseDetected: frame.poseDetected,
+                  isConfident: frame.isConfident,
+                  frontCalibrating: frame.frontCalibrating,
+                  calibrationProgress: frame.calibrationProgress,
+                  phase: frame.phase,
+                  repCount: frame.repCount,
+                  setNumber: frame.setNumber,
+                  repsInSet: frame.repsInSet,
+                  selectedSide: frame.selectedSide,
+                  angleSource: frame.angleSource,
+                  leftPrimary: frame.leftPrimary,
+                  rightPrimary: frame.rightPrimary,
+                  activePrimary: frame.activePrimary,
+                  activeSecondary: frame.activeSecondary,
+                  trunkAngle: frame.trunkAngle,
+                  leftVisAvg: frame.leftVisAvg,
+                  rightVisAvg: frame.rightVisAvg,
+                  compensationIssues: frame.compensationIssues,
+                  feedbackText: frame.feedbackText,
+                  lastRep: frame.lastRep,
+                  voiceCaption: voiceRef.current?.getCaption(nowMs) || null,
+                  fps: win.length,
+                  elapsed: (nowMs - sessionStartRef.current) / 1000,
+                  history: [...angleHistoryRef.current],
+                  allSetsComplete: frame.allSetsComplete,
+                });
+              }
+            }
+          }
+
+          rafRef.current = requestAnimationFrame(loop);
+        };
+
+        rafRef.current = requestAnimationFrame(loop);
+      } catch (err) {
+        if (!cancelled) {
+          setStatus("error");
+          setErrorMessage(getCameraErrorMessage(err));
+        }
       }
-    }, 400);
+    };
 
-    return () => clearInterval(interval);
-  }, [getTracker, pushToast, snapshot.sessionMode]);
-
-  const handleSkipRest = () => {
-    const tracker = getTracker();
-    tracker.skipRest(Date.now());
-    const nextSnap = tracker.getSnapshot();
-    setSnapshot(nextSnap);
-    if (
-      nextSnap.lastEvent &&
-      nextSnap.lastEvent.id !== lastTrackerEventIdRef.current
-    ) {
-      lastTrackerEventIdRef.current = nextSnap.lastEvent.id;
-      pushToast(
-        nextSnap.lastEvent.type,
-        nextSnap.lastEvent.title,
-        nextSnap.lastEvent.message
-      );
-    }
-  };
-
-  const handleCalibrate = () => {
-    const tracker = getTracker();
-    const result = tracker.calibrateStart(snapshot.smoothedAngle, Date.now());
-    const nextSnap = tracker.getSnapshot();
-    setSnapshot(nextSnap);
-    if (result.ok) {
-      lastTrackerEventIdRef.current = nextSnap.lastEvent?.id ?? lastTrackerEventIdRef.current;
-      pushToast("calibrated", "Start Calibrated", result.message);
-    } else {
-      pushToast("warning", "Cannot Calibrate", result.message);
-    }
-  };
-
-  const handleResetCalibration = () => {
-    const tracker = getTracker();
-    tracker.resetCalibration(Date.now());
-    const nextSnap = tracker.getSnapshot();
-    setSnapshot(nextSnap);
-    if (nextSnap.lastEvent) {
-      lastTrackerEventIdRef.current = nextSnap.lastEvent.id;
-      pushToast("calibrated", nextSnap.lastEvent.title, nextSnap.lastEvent.message);
-    }
-  };
-
-  const handleSaveClick = async () => {
-    if (!onSaveReps || unsavedCount === 0 || savingReps) return;
-    const result = await onSaveReps();
-    if (!mountedRef.current) return;
-    if (result?.ok) {
-      pushToast(
-        "rep",
-        "Metrics Saved",
-        `Saved ${result.count} rep${result.count === 1 ? "" : "s"} to the server.`
-      );
-    } else if (result?.error) {
-      pushToast("warning", "Save Failed", result.error);
-    }
-  };
-
-  const phaseLabel =
-    snapshot.sessionMode === "completed"
-      ? "Done"
-      : snapshot.sessionMode === "resting"
-        ? `Rest ${snapshot.restRemainingSeconds}s`
-        : paused
-          ? "Paused"
-          : lowVisibility && cameraActive
-            ? "Low vis"
-            : snapshot.phase === "in_rep"
-              ? "In rep"
-              : snapshot.phase === "ready"
-                ? "Ready"
-                : "Get set";
-
-  const phaseDotClass =
-    snapshot.sessionMode === "completed"
-      ? "bg-emerald-400"
-      : snapshot.sessionMode === "resting"
-        ? "bg-amber-400"
-        : paused || lowVisibility
-          ? "bg-slate-400"
-          : "bg-teal-400";
-
-  const viewBadge =
-    snapshot.cameraView?.view && snapshot.cameraView.view !== "unknown"
-      ? `${snapshot.cameraView.view.charAt(0).toUpperCase()}${snapshot.cameraView.view.slice(1)}`
-      : null;
-
-  const currentModelMeta = POSE_MODEL_VARIANTS[modelVariant];
+    start();
+    return () => {
+      cancelled = true;
+      cleanup();
+    };
+  }, [modelVariant, retryCount]);
 
   return (
-    <div
-      ref={containerRef}
-      className="fixed inset-0 z-50 overflow-hidden bg-slate-950 text-white select-none"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Live Exercise Camera Studio"
-    >
-      {/* Full-viewport live webcam */}
+    <div className="fixed inset-0 z-50 bg-slate-950 text-white overflow-hidden select-none">
+      {/* Full-screen live camera feed */}
       <video
         ref={videoRef}
-        autoPlay
         playsInline
         muted
-        className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
-          mirrored ? "scale-x-[-1]" : ""
-        } ${cameraActive ? "opacity-100" : "opacity-0"}`}
+        className={`absolute inset-0 h-full w-full object-cover ${
+          mirrored ? "-scale-x-100" : ""
+        }`}
       />
 
-      {/* Crisp HiDPI pose skeleton / angle overlay mapped to object-cover */}
-      <canvas
-        ref={canvasRef}
-        className="pointer-events-none absolute inset-0 h-full w-full"
-      />
+      {/* Darshan skeleton & angle badge overlay */}
+      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full pointer-events-none" />
 
-      {/* Subtle top/bottom vignette so glass overlays stay readable in bright rooms */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-slate-950/60 to-transparent" />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-slate-950/75 to-transparent" />
-
-      {/* Top-Left Corner HUD + Pop-Up Stack */}
-      <div className="absolute left-3 top-3 z-20 flex w-[min(320px,calc(100vw-110px))] flex-col gap-2 sm:left-4 sm:top-4 sm:w-80">
-        <div className="rounded-2xl border border-white/15 bg-slate-950/68 p-3.5 shadow-2xl backdrop-blur-md">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-bold leading-tight text-white">
-                {exerciseName || exercise?.name || "Live Session"}
-              </p>
-              <p className="mt-0.5 truncate text-[11px] text-slate-300">
-                {trackedSideLabel && !lowVisibility
-                  ? trackedSideLabel
-                  : `${jointConfig.label}${jointConfig.usingDefaultJoint ? " (default)" : ""}`}
-                {" • "}
-                {snapshot.modeUsed === "3d" ? "3D World" : "2D Corr"}
-                {viewBadge ? ` • ${viewBadge}` : ""}
-                {fps > 0 ? ` • ${fps} FPS` : ""}
-              </p>
-            </div>
-
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-white">
-              <span className={`h-2 w-2 rounded-full ${phaseDotClass}`} />
-              {phaseLabel}
-            </span>
+      {/* Top-left Glass HUD — Reps, Sets, Phase, Angles & Sparkline */}
+      <div className="absolute top-4 left-4 z-20 w-[264px] max-w-[calc(100vw-2rem)] rounded-2xl border border-white/15 bg-slate-950/65 backdrop-blur-md p-4 shadow-2xl space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-widest text-teal-300">
+              Darshan AI Engine
+            </p>
+            <button
+              type="button"
+              onClick={cycleExercise}
+              title="Click or press E to cycle 7 exercises"
+              className="mt-0.5 text-left text-sm font-extrabold text-white hover:text-teal-200 transition truncate max-w-full"
+            >
+              {activeExerciseKey}
+            </button>
           </div>
+          <span className="shrink-0 rounded-full bg-teal-400/20 border border-teal-300/30 px-2 py-0.5 text-[10px] font-bold text-teal-200">
+            {hud.angleSource}
+          </span>
+        </div>
 
-          {/* Primary counters */}
-          <div className="mt-3 grid grid-cols-3 gap-2">
-            <div className="rounded-xl bg-white/8 px-2.5 py-2">
-              <p className="text-[9px] font-bold uppercase tracking-wider text-slate-300">
-                Set
-              </p>
-              <p className="mt-0.5 text-xl font-extrabold tabular-nums leading-none">
-                {snapshot.currentSet}
-                <span className="text-xs font-semibold text-slate-400">
-                  /{snapshot.targetSets}
-                </span>
-              </p>
-            </div>
-
-            <div className="rounded-xl bg-teal-500/20 px-2.5 py-2 ring-1 ring-teal-400/30">
-              <p className="text-[9px] font-bold uppercase tracking-wider text-teal-200">
-                Reps
-              </p>
-              <p className="mt-0.5 text-xl font-extrabold tabular-nums leading-none text-teal-300">
-                {snapshot.repsInSet}
-                <span className="text-xs font-semibold text-teal-200/70">
-                  /{snapshot.targetReps}
-                </span>
-              </p>
-            </div>
-
-            <div className="rounded-xl bg-white/8 px-2.5 py-2">
-              <p className="text-[9px] font-bold uppercase tracking-wider text-slate-300">
-                Angle
-              </p>
-              <p className="mt-0.5 text-xl font-extrabold tabular-nums leading-none text-white">
-                {snapshot.smoothedAngle !== null
-                  ? `${Math.round(snapshot.smoothedAngle)}°`
-                  : "—"}
-              </p>
-            </div>
-          </div>
-
-          {/* Live ROM progress bar from startThreshold to peakThreshold */}
-          <div className="mt-3">
-            <div className="flex items-center justify-between text-[10px] font-semibold text-slate-300">
-              <span>Start {Math.round(snapshot.startThreshold)}°</span>
-              <span className="tabular-nums text-teal-300">
-                Total {snapshot.totalReps}/{snapshot.targetTotalReps}
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-xl bg-white/5 border border-white/10 p-2.5">
+            <p className="text-[10px] uppercase tracking-wider text-slate-300">Reps</p>
+            <p className="text-2xl font-extrabold tabular-nums leading-tight mt-0.5">
+              {hud.repCount}
+              <span className="text-xs font-semibold text-slate-400 ml-1">
+                / {targetSets * targetReps}
               </span>
-              <span>Target {Math.round(snapshot.peakThreshold)}°</span>
-            </div>
-            <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-teal-400 to-emerald-400 transition-[width] duration-75"
-                style={{ width: `${Math.round(snapshot.progressRatio * 100)}%` }}
-              />
-            </div>
+            </p>
           </div>
-
-          {/* Compact live guidance message */}
-          <p className="mt-2.5 text-[11px] leading-4 text-slate-200">
-            {modelStatus === "loading"
-              ? `Loading ${currentModelMeta.label} model (${currentModelMeta.sizeLabel})...`
-              : modelError
-                ? modelError
-                : lowVisibility && cameraActive
-                  ? `Step back so your ${jointConfig.label.toLowerCase()} is clearly in frame.`
-                  : snapshot.cameraView?.tip
-                    ? snapshot.cameraView.tip
-                    : snapshot.feedback}
-          </p>
+          <div className="rounded-xl bg-white/5 border border-white/10 p-2.5">
+            <p className="text-[10px] uppercase tracking-wider text-slate-300">Set</p>
+            <p className="text-2xl font-extrabold tabular-nums leading-tight mt-0.5">
+              {hud.setNumber}
+              <span className="text-xs font-semibold text-slate-400 ml-1">/ {targetSets}</span>
+            </p>
+          </div>
         </div>
 
-        {/* Non-blocking corner pop-up notifications */}
-        {toasts.map((toast) => {
-          const tone =
-            toast.type === "complete"
-              ? "border-emerald-400/50 bg-emerald-950/85 text-emerald-100"
-              : toast.type === "warning"
-                ? "border-amber-400/50 bg-amber-950/85 text-amber-100"
-                : toast.type === "rep" || toast.type === "ready"
-                  ? "border-teal-400/45 bg-slate-950/82 text-teal-50"
-                  : toast.type === "calibrated"
-                    ? "border-sky-400/45 bg-slate-950/82 text-sky-100"
-                    : "border-white/20 bg-slate-950/80 text-white";
-
-          return (
-            <div
-              key={toast.id}
-              className={`rounded-xl border px-3 py-2 shadow-xl backdrop-blur-md ${tone}`}
-            >
-              <p className="text-xs font-bold leading-tight">{toast.title}</p>
-              {toast.message && (
-                <p className="mt-0.5 text-[11px] leading-snug opacity-90">
-                  {toast.message}
-                </p>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Top-Right Minimal Controls (Model status + Unsaved badge + Exit) */}
-      <div className="absolute right-3 top-3 z-20 flex items-center gap-2 sm:right-4 sm:top-4">
-        {modelStatus === "loading" && (
-          <span className="hidden items-center gap-1.5 rounded-full border border-white/15 bg-slate-950/70 px-3 py-1.5 text-[11px] font-semibold backdrop-blur-md sm:inline-flex">
-            <RefreshCw size={12} className="animate-spin text-teal-300" />
-            Loading AI...
+        <div className="flex items-center justify-between text-xs">
+          <span className="inline-flex items-center gap-1.5 font-bold text-teal-200">
+            <Activity size={13} />
+            {hud.phase}
           </span>
+          <span className="text-[11px] font-semibold text-slate-300 tabular-nums">
+            {hud.activePrimary !== null ? `${Math.round(hud.activePrimary)}°` : "—"}
+            {hud.trunkAngle !== null ? ` • Back ${Math.round(hud.trunkAngle)}°` : ""}
+          </span>
+        </div>
+
+        <AngleSparkline values={hud.history} />
+
+        {hud.lastRep && (
+          <div className="rounded-lg bg-emerald-500/15 border border-emerald-400/25 px-2.5 py-1.5 text-[11px] text-emerald-100">
+            Last: <strong>{hud.lastRep.squat_depth_category}</strong> • ROM{" "}
+            {hud.lastRep.rom_degrees}°
+          </div>
         )}
 
-        {unsavedCount > 0 && (
-          <span className="hidden rounded-full border border-teal-400/35 bg-slate-950/75 px-3 py-1.5 text-[11px] font-bold text-teal-200 backdrop-blur-md sm:inline-flex">
-            {unsavedCount} unsaved
-          </span>
-        )}
-
-        <button
-          type="button"
-          onClick={() => onExit?.()}
-          className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-slate-950/75 px-3.5 py-2 text-xs font-bold text-white backdrop-blur-md transition hover:bg-slate-900"
-          title="Exit camera studio (keeps unsaved reps)"
-        >
-          <X size={15} />
-          <span className="hidden sm:inline">Exit Studio</span>
-        </button>
-      </div>
-
-      {/* Inactive / Starting / Error States */}
-      {!cameraActive && !starting && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-slate-950/90 p-6 text-center">
-          <CameraOff size={40} className="mb-3 text-slate-400" />
-          <p className="text-lg font-bold">Camera is off</p>
-          <p className="mt-1.5 max-w-md text-sm text-slate-300">
-            {cameraError ||
-              "Allow webcam access to run on-device MediaPipe pose tracking with zero video uploaded to the server."}
-          </p>
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={startCameraAndAI}
-              className="inline-flex items-center gap-2 rounded-xl bg-teal-500 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-teal-400"
-            >
-              <Camera size={16} />
-              Start Camera &amp; AI
-            </button>
-            <button
-              type="button"
-              onClick={() => onExit?.()}
-              className="rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/15"
-            >
-              Back to Session
-            </button>
-          </div>
-        </div>
-      )}
-
-      {starting && !cameraActive && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-slate-950/90 p-6 text-center">
-          <RefreshCw size={32} className="mb-3 animate-spin text-teal-400" />
-          <p className="text-sm font-semibold text-slate-100">
-            Starting camera and {currentModelMeta.label} pose model...
-          </p>
-        </div>
-      )}
-
-      {/* Rest Countdown Overlay */}
-      {snapshot.sessionMode === "resting" && (
-        <div className="pointer-events-auto absolute inset-0 z-10 flex items-center justify-center bg-slate-950/55 p-6 backdrop-blur-sm">
-          <div className="rounded-3xl border border-white/20 bg-slate-950/85 px-10 py-8 text-center shadow-2xl">
-            <p className="text-xs font-bold uppercase tracking-widest text-amber-300">
-              Set {snapshot.currentSet} Complete
-            </p>
-            <p className="mt-2 text-6xl font-black tabular-nums text-white">
-              {snapshot.restRemainingSeconds}s
-            </p>
-            <p className="mt-2 text-xs text-slate-300">
-              Rest before Set {snapshot.currentSet + 1} of {snapshot.targetSets}
-            </p>
-            <button
-              type="button"
-              onClick={handleSkipRest}
-              className="mt-5 inline-flex items-center gap-2 rounded-xl bg-amber-400 px-5 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-300"
-            >
-              <SkipForward size={14} />
-              Start Next Set Now
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Floating Settings Popover */}
-      {settingsOpen && (
-        <div className="absolute bottom-20 left-1/2 z-30 w-[min(340px,calc(100vw-24px))] -translate-x-1/2 rounded-2xl border border-white/20 bg-slate-950/92 p-4 shadow-2xl backdrop-blur-xl">
-          <div className="flex items-center justify-between">
-            <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-200">
-              <Sparkles size={13} className="text-teal-300" />
-              AI &amp; Tracking Settings
-            </p>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(false)}
-              className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"
-            >
-              <X size={14} />
-            </button>
-          </div>
-
-          <div className="mt-3 space-y-3 text-xs">
+        {showDebug && (
+          <div className="rounded-lg bg-slate-900/90 border border-white/10 p-2 text-[10px] font-mono text-slate-300 space-y-0.5">
             <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                Pose Model
-              </label>
-              <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-                {Object.values(POSE_MODEL_VARIANTS).map((variant) => (
-                  <button
-                    key={variant.id}
-                    type="button"
-                    onClick={() => handleModelChange(variant.id)}
-                    className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
-                      modelVariant === variant.id
-                        ? "bg-teal-500 text-slate-950"
-                        : "bg-white/10 text-slate-200 hover:bg-white/15"
-                    }`}
-                  >
-                    {variant.shortLabel}
-                    <span className="block text-[9px] font-medium opacity-80">
-                      {variant.sizeLabel}
-                    </span>
-                  </button>
-                ))}
-              </div>
-              <p className="mt-1 text-[10px] text-slate-400">
-                {currentModelMeta.description}
-              </p>
+              L vis: {(hud.leftVisAvg * 100).toFixed(0)}% | R vis:{" "}
+              {(hud.rightVisAvg * 100).toFixed(0)}%
             </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="block">
-                <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                  Angle Math
-                </span>
-                <select
-                  value={angleMode}
-                  onChange={(e) => setAngleMode(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-white/15 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white outline-none focus:border-teal-400"
-                >
-                  {ANGLE_MODES.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block">
-                <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                  Side
-                </span>
-                <select
-                  value={preferredSide}
-                  onChange={(e) => setPreferredSide(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-white/15 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white outline-none focus:border-teal-400"
-                >
-                  <option value="auto">Auto</option>
-                  <option value="left">Left</option>
-                  <option value="right">Right</option>
-                </select>
-              </label>
+            <div>
+              Side: {hud.selectedSide || "none"} | Cal:{" "}
+              {Math.round(hud.calibrationProgress * 100)}%
             </div>
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setMirrored((m) => !m)}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 font-semibold text-white hover:bg-white/15"
-              >
-                <FlipHorizontal2 size={13} />
-                {mirrored ? "Mirrored" : "Normal"}
-              </button>
-
-              {snapshot.isCalibrated && (
-                <button
-                  type="button"
-                  onClick={handleResetCalibration}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 font-semibold text-white hover:bg-white/15"
-                >
-                  <RotateCcw size={13} />
-                  Reset Cal.
-                </button>
-              )}
+            <div>
+              Sec: {hud.activeSecondary !== null ? `${Math.round(hud.activeSecondary)}°` : "—"}
             </div>
-
-            {/* Live angle calculation diagnostics */}
-            <div className="rounded-xl bg-white/6 px-3 py-2 font-mono text-[10px] text-slate-300">
-              <div className="flex justify-between">
-                <span>2D Corr: {snapshot.angle2D ?? "—"}°</span>
-                <span>3D World: {snapshot.angle3D ?? "—"}°</span>
-              </div>
-              <div className="mt-1 flex justify-between">
-                <span>Diff: {snapshot.divergenceDeg ?? "—"}°</span>
-                <span>Yaw: {snapshot.cameraView?.yawDegrees ?? "—"}°</span>
-              </div>
-            </div>
-
-            {cameraError && (
-              <div className="flex items-start gap-2 rounded-lg bg-red-950/70 p-2 text-[11px] text-red-200">
-                <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                <span>{cameraError}</span>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => onFinishSession?.("INCOMPLETE")}
-              disabled={submitting || savingReps}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-xs font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
-            >
-              <XCircle size={14} />
-              End &amp; Mark Incomplete
-            </button>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* Bottom Floating Glass Control Dock */}
-      <div className="absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100vw-20px)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/15 bg-slate-950/72 px-3 py-2 shadow-2xl backdrop-blur-md sm:bottom-4">
-        {/* Explicit Body Points Visibility Toggle */}
-        <div
-          className="flex items-center rounded-xl bg-white/10 p-0.5"
-          role="group"
-          aria-label="Body points visibility"
-        >
-          <span className="hidden px-2 text-[10px] font-bold uppercase tracking-wide text-slate-300 md:inline">
-            Points
+      {/* Top-right Controls */}
+      <div className="absolute top-4 right-4 z-20 flex flex-col items-end gap-2 max-w-[calc(100vw-2rem)]">
+        <div className="flex flex-wrap justify-end items-center gap-1.5 rounded-2xl border border-white/15 bg-slate-950/65 backdrop-blur-md p-1.5 shadow-2xl">
+          <span className="px-2 py-1 text-[11px] font-mono text-slate-300 tabular-nums">
+            {hud.fps} FPS • {formatElapsed(hud.elapsed)}
           </span>
-          {POINT_MODES.map((mode) => (
-            <button
-              key={mode.id}
-              type="button"
-              onClick={() => setPointsMode(mode.id)}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition ${
-                pointsMode === mode.id
-                  ? "bg-teal-500 text-slate-950"
-                  : "text-slate-200 hover:bg-white/10"
-              }`}
-              title={`Body points: ${mode.label}`}
-            >
-              {mode.id === "off" ? (
-                <EyeOff size={12} />
-              ) : (
-                <Eye size={12} />
-              )}
-              {mode.label}
-            </button>
-          ))}
-        </div>
 
-        <button
-          type="button"
-          onClick={() => setPaused((p) => !p)}
-          disabled={!cameraActive}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/15 disabled:opacity-45"
-        >
-          {paused ? <Play size={14} /> : <Pause size={14} />}
-          <span className="hidden sm:inline">{paused ? "Resume" : "Pause"}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleCalibrate}
-          disabled={!cameraActive || snapshot.smoothedAngle === null}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition disabled:opacity-45 ${
-            snapshot.isCalibrated
-              ? "bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/40 hover:bg-sky-500/35"
-              : "bg-white/10 text-white hover:bg-white/15"
-          }`}
-          title="Set your current relaxed position as the start threshold"
-        >
-          <Crosshair size={14} />
-          <span className="hidden md:inline">
-            {snapshot.isCalibrated ? "Calibrated" : "Calibrate"}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSettingsOpen((open) => !open)}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
-            settingsOpen
-              ? "bg-white text-slate-950"
-              : "bg-white/10 text-white hover:bg-white/15"
-          }`}
-          title="Model, angle math, side & mirror settings"
-        >
-          <SlidersHorizontal size={14} />
-          <span className="hidden md:inline">Settings</span>
-        </button>
-
-        {unsavedCount > 0 && onSaveReps && (
           <button
             type="button"
-            onClick={handleSaveClick}
-            disabled={savingReps || submitting}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-teal-400/40 bg-teal-500/15 px-3 py-2 text-xs font-bold text-teal-200 hover:bg-teal-500/25 disabled:opacity-50"
+            onClick={cycleViewMode}
+            title="Cycle view mode (M)"
+            className="rounded-xl bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-bold"
           >
-            <Save size={14} />
-            {savingReps ? "Saving..." : `Save (${unsavedCount})`}
+            {viewMode}
           </button>
+
+          <button
+            type="button"
+            onClick={cycleOverlay}
+            title="Toggle skeleton/angle overlay (A)"
+            className="inline-flex items-center gap-1 rounded-xl bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-bold"
+          >
+            {overlayMode === "OFF" ? <EyeOff size={13} /> : <Eye size={13} />}
+            {overlayMode}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleVoice}
+            title="Toggle voice coach (V)"
+            className={`rounded-xl p-1.5 ${
+              voiceEnabled ? "bg-teal-500/25 text-teal-200" : "bg-white/10 text-slate-400"
+            }`}
+            aria-label="Toggle voice coach"
+          >
+            {voiceEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMirrored((v) => !v)}
+            title="Flip camera mirror"
+            className="rounded-xl bg-white/10 hover:bg-white/20 p-1.5"
+            aria-label="Mirror camera"
+          >
+            <FlipHorizontal2 size={14} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowDebug((v) => !v)}
+            title="Toggle debug info (D)"
+            className={`rounded-xl p-1.5 ${
+              showDebug ? "bg-amber-500/30 text-amber-200" : "bg-white/10 text-slate-300"
+            }`}
+            aria-label="Debug metrics"
+          >
+            <Bug size={14} />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleReset}
+            title="Reset rep counter (R)"
+            className="rounded-xl bg-white/10 hover:bg-white/20 p-1.5"
+            aria-label="Reset session counter"
+          >
+            <RotateCcw size={14} />
+          </button>
+
+          <select
+            value={modelVariant}
+            onChange={(e) => setModelVariant(e.target.value)}
+            aria-label="Pose model quality"
+            className="rounded-xl bg-white/10 text-white text-[11px] font-semibold px-2 py-1.5 outline-none"
+          >
+            {Object.values(POSE_MODEL_VARIANTS).map((m) => (
+              <option key={m.id} value={m.id} className="text-slate-900">
+                {m.shortLabel}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={onExit}
+            title="Exit camera studio (Esc)"
+            className="rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 p-1.5"
+            aria-label="Exit Live Camera Studio"
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        {/* Save / Finish quick actions */}
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {unsavedCount > 0 && (
+            <button
+              type="button"
+              disabled={savingReps || submitting}
+              onClick={onSaveReps}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/90 text-slate-900 hover:bg-white px-3 py-1.5 text-xs font-bold shadow-lg disabled:opacity-50"
+            >
+              <Save size={13} />
+              {savingReps ? "Saving…" : `Save Reps (${unsavedCount})`}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={submitting || savingReps}
+            onClick={() => onFinishSession?.("COMPLETED")}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 px-3.5 py-1.5 text-xs font-bold shadow-lg disabled:opacity-50"
+          >
+            <CheckCircle2 size={14} />
+            {unsavedCount > 0 ? "Save & Complete" : "Complete"}
+          </button>
+          <button
+            type="button"
+            disabled={submitting || savingReps}
+            onClick={() => onFinishSession?.("INCOMPLETE")}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900/75 border border-amber-300/40 text-amber-200 hover:bg-slate-900 px-3 py-1.5 text-xs font-semibold shadow-lg disabled:opacity-50"
+          >
+            <XCircle size={13} />
+            End Early
+          </button>
+        </div>
+      </div>
+
+      {/* Bottom Live Feedback & Compensation Chips */}
+      <div className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2 max-w-[92vw]">
+        {hud.frontCalibrating && (
+          <div className="w-64 rounded-full bg-slate-950/75 border border-teal-300/35 px-4 py-1.5 text-center text-[11px] font-bold text-teal-200">
+            Calibrating upright baseline… {Math.round(hud.calibrationProgress * 100)}%
+          </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => onFinishSession?.("COMPLETED")}
-          disabled={submitting || savingReps}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-        >
-          <CheckCircle2 size={14} />
-          {unsavedCount > 0 ? "Save & Complete" : "Complete"}
-        </button>
+        {hud.compensationIssues.length > 0 && (
+          <div className="flex flex-wrap justify-center gap-1.5">
+            {hud.compensationIssues.map((issue) => (
+              <span
+                key={issue}
+                className="rounded-full bg-rose-500/85 text-white px-3 py-1 text-[11px] font-bold shadow-lg"
+              >
+                {issue}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="rounded-2xl border border-white/15 bg-slate-950/70 backdrop-blur-md px-5 py-2.5 text-center shadow-2xl">
+          <p className="text-sm font-bold text-white">{hud.feedbackText}</p>
+          {hud.voiceCaption && (
+            <p className="text-[11px] text-teal-200/90 mt-0.5">{hud.voiceCaption}</p>
+          )}
+          <p className="text-[10px] text-slate-400 mt-1 hidden sm:block">
+            Keys: E switch exercise • M view mode • A overlay • V voice • D debug • R reset • Esc exit • Privacy: no video recorded
+          </p>
+        </div>
       </div>
+
+      {/* Loading overlay */}
+      {status === "loading" && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm">
+          <div className="text-center space-y-3 px-6">
+            <RefreshCw className="mx-auto animate-spin text-teal-300" size={30} />
+            <p className="text-sm font-bold">Loading Darshan AI Pose Engine…</p>
+            <p className="text-xs text-slate-400">
+              Model runs privately in your browser — camera video is never uploaded or saved.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Error overlay */}
+      {status === "error" && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/92 p-6">
+          <div className="max-w-md w-full rounded-2xl border border-rose-400/30 bg-slate-900 p-6 text-center space-y-4">
+            <AlertCircle className="mx-auto text-rose-400" size={32} />
+            <h2 className="text-base font-bold">Camera Could Not Start</h2>
+            <p className="text-xs text-slate-300 leading-5">{errorMessage}</p>
+            <div className="flex justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => setRetryCount((n) => n + 1)}
+                className="rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 px-4 py-2 text-xs font-bold"
+              >
+                Retry Camera
+              </button>
+              <button
+                type="button"
+                onClick={onExit}
+                className="rounded-xl border border-white/20 px-4 py-2 text-xs font-semibold text-white hover:bg-white/10"
+              >
+                Back
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
