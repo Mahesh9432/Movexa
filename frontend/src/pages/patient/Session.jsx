@@ -338,6 +338,7 @@ export default function PatientSession({
     const [restoring, setRestoring] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [studioOpen, setStudioOpen] = useState(false);
+    const [userClosedStudio, setUserClosedStudio] = useState(false);
 
     const [error, setError] = useState("");
     const [actionError, setActionError] = useState("");
@@ -646,6 +647,7 @@ export default function PatientSession({
             setMetrics([]);
             setRecordedReps([]);
             saveStoredSession(sessionStorageKey, session);
+            setUserClosedStudio(false);
             setStudioOpen(true);
 
             setSuccessMessage(
@@ -670,18 +672,36 @@ export default function PatientSession({
         if (
             !autoStart ||
             autoStartedRef.current ||
+            userClosedStudio ||
             loading ||
             restoring ||
-            submitting ||
-            sessionIsOpen ||
+            submitting
+        ) {
+            return;
+        }
+
+        // If an open session already exists for this exact prescription, jump straight back into camera.
+        if (sessionIsOpen) {
+            if (
+                initialPrescriptionId &&
+                String(activeSession?.prescription_id) === String(initialPrescriptionId)
+            ) {
+                autoStartedRef.current = true;
+                Promise.resolve().then(() => setStudioOpen(true));
+            }
+            return;
+        }
+
+        if (
             !selectedPrescription ||
             String(selectedPrescription.id) !== String(initialPrescriptionId)
         ) {
             return;
         }
         autoStartedRef.current = true;
-        handleStartSession();
+        Promise.resolve().then(() => handleStartSession());
     }, [
+        activeSession?.prescription_id,
         autoStart,
         handleStartSession,
         initialPrescriptionId,
@@ -690,6 +710,7 @@ export default function PatientSession({
         selectedPrescription,
         sessionIsOpen,
         submitting,
+        userClosedStudio,
     ]);
 
     const handleFinishSession = async (status) => {
@@ -726,6 +747,12 @@ export default function PatientSession({
             setStudioOpen(false);
             // Preserve the last session so its metrics remain available after refresh.
             saveStoredSession(sessionStorageKey, updatedSession);
+
+            if (autoStart) {
+                onNavigate?.(status === "COMPLETED" ? "progress" : "exercises");
+                return;
+            }
+
             await loadMetrics();
 
             if (status === "COMPLETED") {
@@ -743,6 +770,7 @@ export default function PatientSession({
             }
         } catch (err) {
             setStudioOpen(false);
+            setUserClosedStudio(true);
             setActionError(
                 err?.message || "Unable to update the session. Please try again."
             );
@@ -750,6 +778,50 @@ export default function PatientSession({
             setSubmitting(false);
         }
     };
+
+    const handleExitStudio = useCallback(() => {
+        setStudioOpen(false);
+        setUserClosedStudio(true);
+        if (autoStart && unsavedReps.length === 0) {
+            onNavigate?.("exercises");
+        }
+    }, [autoStart, onNavigate, unsavedReps.length]);
+
+    const isAutoLaunching =
+        autoStart &&
+        !userClosedStudio &&
+        !actionError &&
+        !error &&
+        !studioOpen &&
+        (loading ||
+            restoring ||
+            submitting ||
+            (sessionIsOpen &&
+                String(activeSession?.prescription_id) ===
+                    String(initialPrescriptionId)) ||
+            (!sessionIsOpen &&
+                selectedPrescription &&
+                String(selectedPrescription.id) ===
+                    String(initialPrescriptionId)));
+
+    if (isAutoLaunching) {
+        return (
+            <div className="fixed inset-0 z-50 bg-[#070D17] text-white flex items-center justify-center">
+                <div className="text-center space-y-3 px-6">
+                    <RefreshCw
+                        className="mx-auto animate-spin text-teal-300"
+                        size={30}
+                    />
+                    <p className="text-sm font-bold">
+                        Starting Movexa AI Coach…
+                    </p>
+                    <p className="text-xs text-slate-400">
+                        Opening your camera session.
+                    </p>
+                </div>
+            </div>
+        );
+    }
 
     return (
         <>
@@ -1237,7 +1309,7 @@ export default function PatientSession({
                     onAllSetsComplete={handleAllSetsComplete}
                     onSaveReps={handleSaveRepsNow}
                     onFinishSession={handleFinishSession}
-                    onExit={() => setStudioOpen(false)}
+                    onExit={handleExitStudio}
                 />
             )}
         </>

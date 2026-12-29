@@ -3,19 +3,24 @@ import assert from "node:assert/strict";
 
 import {
   EXERCISE_ORDER,
+  buildFormChecklist,
   calculateAngle,
   calculateTrunkAngle,
   checkLandmarks,
+  computeRepProgress,
   createAngleSmoother,
   createFrontViewEstimator,
   createRehabExerciseAnalyzer,
   createSquatAnalyzer,
+  detectExtraCompensations,
   detectSquatCompensations,
   formatRepForBackend,
+  getExerciseMeta,
   matchExerciseKey,
+  prioritizeIssues,
 } from "./poseAnalysis.js";
 
-test("calculateAngle matches Darshan's 2D and 3D test cases", () => {
+test("calculateAngle matches 2D and 3D reference cases", () => {
   assert.equal(Math.round(calculateAngle([0, 1], [0, 0], [1, 0]) * 10) / 10, 90.0);
   assert.equal(Math.round(calculateAngle([-1, 0], [0, 0], [1, 0]) * 10) / 10, 180.0);
   assert.equal(Math.round(calculateAngle([-1, 0, 0], [0, 0, 0], [1, 1, 0]) * 10) / 10, 135.0);
@@ -161,7 +166,7 @@ test("createSquatAnalyzer counts full squat rep with depth category and issues",
   assert.deepEqual(metric.compensation_flags, ["Asymmetrical Squat"]);
 });
 
-test("all 6 non-squat Darshan rehab exercises count reps cleanly", () => {
+test("all 6 non-squat rehab exercises count reps cleanly", () => {
   assert.equal(EXERCISE_ORDER.length, 7);
   const sequences = {
     "Shoulder Abduction": [18, 40, 70, 95, 95, 60, 20],
@@ -183,7 +188,7 @@ test("all 6 non-squat Darshan rehab exercises count reps cleanly", () => {
   }
 });
 
-test("matchExerciseKey maps prescription names to Darshan's 7 exercises", () => {
+test("matchExerciseKey maps prescription names to the 7 supported exercises", () => {
   assert.equal(matchExerciseKey("Bodyweight Squat", "Knee"), "Squat");
   assert.equal(matchExerciseKey("Seated Knee Extension", "Knee"), "Knee Extension");
   assert.equal(matchExerciseKey("Lateral Raise", "Shoulder"), "Shoulder Abduction");
@@ -191,4 +196,178 @@ test("matchExerciseKey maps prescription names to Darshan's 7 exercises", () => 
   assert.equal(matchExerciseKey("Shoulder Press", "Shoulder"), "Overhead Press");
   assert.equal(matchExerciseKey("Bicep Curl", "Elbow"), "Elbow Flexion");
   assert.equal(matchExerciseKey("Standing Hip Abduction", "Hip"), "Hip Abduction");
+});
+
+test("getExerciseMeta and computeRepProgress handle lower and raise exercises", () => {
+  const squat = getExerciseMeta("Squat");
+  assert.equal(squat.displayName, "Squat");
+  assert.equal(squat.direction, "lower");
+  assert.deepEqual(computeRepProgress("Squat", 160), { percent: 0, atTarget: false });
+  assert.deepEqual(computeRepProgress("Squat", 130), { percent: 50, atTarget: false });
+  assert.deepEqual(computeRepProgress("Squat", 95), { percent: 100, atTarget: true });
+
+  const shoulder = getExerciseMeta("Shoulder Abduction");
+  assert.equal(shoulder.direction, "raise");
+  assert.equal(shoulder.viewHint, "Face camera");
+  assert.deepEqual(computeRepProgress("Shoulder Abduction", 25), { percent: 0, atTarget: false });
+  assert.deepEqual(computeRepProgress("Shoulder Abduction", 55), { percent: 50, atTarget: false });
+  assert.deepEqual(computeRepProgress("Shoulder Abduction", 90), { percent: 100, atTarget: true });
+  assert.deepEqual(computeRepProgress("Shoulder Abduction", null), { percent: 0, atTarget: false });
+});
+
+test("Shoulder Flexion catches bending back (baseline delta) and early elbow bend", () => {
+  const flex = createRehabExerciseAnalyzer("Shoulder Flexion");
+  // Baseline upright trunk is 3°; leaning back to 15° (delta 12° > 10°) is caught even below 16° abs
+  const backLeanIssues = flex.detectCompensations({
+    activePrimary: 70,
+    activeSecondary: 170,
+    backAngle: 15,
+    baseBackAngle: 3,
+    currentState: "RAISING",
+  });
+  assert.ok(backLeanIssues.includes("Trunk Lean"));
+
+  // Elbow bent to 132° at 45° shoulder elevation is caught early
+  const elbowIssues = flex.detectCompensations({
+    activePrimary: 45,
+    activeSecondary: 132,
+    backAngle: 4,
+    baseBackAngle: 3,
+    currentState: "RAISING",
+  });
+  assert.ok(elbowIssues.includes("Elbow Bend"));
+});
+
+test("Elbow Flexion catches shoulder swinging, Hip Abduction catches knee bend, Knee Extension catches hip lift", () => {
+  const curl = createRehabExerciseAnalyzer("Elbow Flexion");
+  assert.ok(
+    curl.detectCompensations({
+      activePrimary: 80,
+      activeSecondary: 40,
+      baseSecondaryAngle: 12,
+      currentState: "DESCENDING",
+    }).includes("Shoulder Swinging")
+  );
+
+  const hipAbd = createRehabExerciseAnalyzer("Hip Abduction");
+  assert.ok(
+    hipAbd.detectCompensations({
+      activePrimary: 28,
+      activeSecondary: 142,
+      currentState: "RAISING",
+    }).includes("Knee Bend")
+  );
+
+  const kneeExt = createRehabExerciseAnalyzer("Knee Extension");
+  assert.ok(
+    kneeExt.detectCompensations({
+      activePrimary: 150,
+      activeSecondary: 118,
+      baseSecondaryAngle: 92,
+      currentState: "RAISING",
+    }).includes("Hip Lift")
+  );
+});
+
+test("detectExtraCompensations catches shrug, side lean, torso twist, arm drift, knee valgus, hip hike, and fast tempo", () => {
+  const mkLandmarks = () =>
+    Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, visibility: 0.95 }));
+
+  const pts = Array.from({ length: 33 }, () => [640, 360]);
+  // Upright standing front view template
+  pts[7] = [590, 150]; // L ear
+  pts[8] = [690, 150]; // R ear
+  pts[11] = [560, 220]; // L sh (ear-sh = 70)
+  pts[12] = [720, 220]; // R sh
+  pts[23] = [580, 420]; // L hip (torsoLen = 200, ear-sh ratio = 0.35)
+  pts[24] = [700, 420]; // R hip
+  pts[25] = [580, 560];
+  pts[26] = [700, 560];
+  pts[27] = [580, 680];
+  pts[28] = [700, 680];
+
+  // Shoulder shrug (left ear-sh shrinks to 30 -> ratio 0.15 < 0.35 * 0.78) + lateral lean
+  const shrugPts = pts.map((p) => [...p]);
+  shrugPts[11] = [510, 180]; // raised + shifted left
+  shrugPts[12] = [670, 220];
+  const world = Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0 }));
+  world[11] = { x: -0.2, y: -0.4, z: 0.12 }; // twisted shoulders vs flat hips
+  world[12] = { x: 0.2, y: -0.4, z: -0.12 };
+  world[23] = { x: -0.15, y: 0, z: 0 };
+  world[24] = { x: 0.15, y: 0, z: 0 };
+  // Arm drifted far sideways for Shoulder Flexion
+  world[13] = { x: -0.55, y: -0.35, z: 0.14 };
+
+  const issues = detectExtraCompensations({
+    exerciseName: "Shoulder Flexion",
+    landmarks: mkLandmarks(),
+    floatPoints: shrugPts,
+    worldLandmarks: world,
+    selectedSide: "LEFT",
+    activePrimary: 75,
+    phase: "RAISING",
+    effectiveView: "FRONT",
+    angularSpeedDegPerSec: 140,
+    baseline: { leftEarShRatio: 0.35, rightEarShRatio: 0.35, kneeAnkleRatio: 1.0 },
+  });
+  assert.ok(issues.includes("Lateral Trunk Lean"), `Missing side lean in ${issues}`);
+  assert.ok(issues.includes("Shoulder Shrug"), `Missing shrug in ${issues}`);
+  assert.ok(issues.includes("Torso Rotation"), `Missing twist in ${issues}`);
+  assert.ok(issues.includes("Arm Drifting Out"), `Missing arm drift in ${issues}`);
+  assert.ok(issues.includes("Too Fast / Momentum"), `Missing speed in ${issues}`);
+
+  // Squat knee valgus + hip shift
+  const valgusPts = pts.map((p) => [...p]);
+  valgusPts[25] = [625, 560];
+  valgusPts[26] = [655, 560]; // kneeW = 30 vs ankleW = 120 -> 0.25
+  valgusPts[23] = [615, 420];
+  valgusPts[24] = [735, 420]; // hipMidX = 675 vs ankleMidX = 640 (shift 35/120 > 0.18)
+  const sqIssues = detectExtraCompensations({
+    exerciseName: "Squat",
+    landmarks: mkLandmarks(),
+    floatPoints: valgusPts,
+    selectedSide: "LEFT",
+    activePrimary: 110,
+    phase: "DESCENDING",
+    effectiveView: "FRONT",
+    baseline: { kneeAnkleRatio: 1.0 },
+  });
+  assert.ok(sqIssues.includes("Knee Valgus"), `Missing valgus in ${sqIssues}`);
+  assert.ok(sqIssues.includes("Hip Shift"), `Missing hip shift in ${sqIssues}`);
+
+  // Hip Abduction pelvic hike
+  const hikePts = pts.map((p) => [...p]);
+  hikePts[23] = [580, 390];
+  hikePts[24] = [700, 440];
+  const hipIssues = detectExtraCompensations({
+    exerciseName: "Hip Abduction",
+    landmarks: mkLandmarks(),
+    floatPoints: hikePts,
+    selectedSide: "LEFT",
+    activePrimary: 28,
+    phase: "RAISING",
+    effectiveView: "FRONT",
+  });
+  assert.ok(hipIssues.includes("Hip Hike"), `Missing hip hike in ${hipIssues}`);
+});
+
+test("prioritizeIssues and buildFormChecklist surface highest-priority cues cleanly", () => {
+  const ordered = prioritizeIssues(["Too Fast / Momentum", "Elbow Bend", "Trunk Lean"]);
+  assert.deepEqual(ordered, ["Trunk Lean", "Elbow Bend", "Too Fast / Momentum"]);
+
+  const checklist = buildFormChecklist({
+    exerciseName: "Shoulder Flexion",
+    isConfident: true,
+    activeIssues: ["Elbow Bend", "Trunk Lean"],
+    trunkAngle: 22,
+    activeSecondary: 132,
+  });
+  const backRow = checklist.find((c) => c.id === "trunk");
+  const elbowRow = checklist.find((c) => c.id === "elbow");
+  const shoulderRow = checklist.find((c) => c.id === "shoulder");
+  assert.equal(backRow.status, "alert");
+  assert.equal(backRow.detail, "22° lean");
+  assert.equal(elbowRow.status, "warn");
+  assert.equal(elbowRow.detail, "Bent 132°");
+  assert.equal(shoulderRow.status, "ok");
 });

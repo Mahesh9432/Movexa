@@ -1,16 +1,16 @@
 /**
- * Darshan's PR #4 AI Movement Analysis Engine — ported faithfully for in-browser execution.
+ * Movexa AI Movement Analysis Engine — runs locally in the browser via MediaPipe Pose.
  *
  * Includes:
- * - angle_calculator.py       (2D/3D atan2(norm(cross), dot))
- * - trunk_angle_calculator.py (2D/3D vertical inclination)
- * - angle_smoother.py         (median despike + velocity-aware adaptive EMA)
- * - confidence_checker.py     (visibility + finite coordinate gating)
- * - front_view_estimator.py   (median standing baseline + hybrid 2D knee / 3D hip-back)
- * - compensation_detector.py  (forward lean, knee/hip asymmetry, hip hinge)
- * - squat_analyzer.py         (full squat state machine + hip-drop/flexion checks)
- * - rehab_exercises.py        (all 6 rehab exercises + foreshortening & side hysteresis)
- * - voice_coach.py            (Web Speech API port with short cues & cooldowns)
+ * - 2D/3D joint angle math       (atan2(norm(cross), dot))
+ * - Trunk vertical inclination   (2D/3D upright lean tracking)
+ * - Adaptive angle smoother      (median despike + velocity-aware EMA)
+ * - Landmark confidence gating   (visibility + finite coordinate checks)
+ * - Front-view depth estimator   (median standing baseline + hybrid 2D/3D)
+ * - Compensation detector        (forward lean, asymmetry, hip hinge)
+ * - Squat state machine          (depth categories + hip-drop/flexion checks)
+ * - Multi-exercise analyzer      (6 upper/lower rehab exercises + side hysteresis)
+ * - Browser voice coach          (Web Speech API cues with cooldowns)
  */
 
 export const BODY_CONNECTIONS = [
@@ -34,15 +34,15 @@ export const BODY_CONNECTIONS = [
   [28, 32],
 ];
 
-// MediaPipe Pose Landmarker float16 bundles (defaults to Lite, matching Darshan's engine).
+// MediaPipe Pose Landmarker float16 bundles (defaults to Lite for smooth real-time FPS).
 export const POSE_MODEL_VARIANTS = {
   lite: {
     id: "lite",
-    label: "Fast (Lite — Darshan Default)",
+    label: "Fast (Lite — Recommended)",
     shortLabel: "Lite",
     sizeLabel: "~5.5 MB",
     url: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
-    description: "Matches Darshan's pose_landmarker_lite.task model for crisp FPS.",
+    description: "Lightweight model for smooth real-time tracking on laptops and tablets.",
   },
   full: {
     id: "full",
@@ -72,7 +72,7 @@ export const EXERCISE_ORDER = [
   "Hip Abduction",
 ];
 
-// Exact port of Darshan's rehab_exercises.py EXERCISE_REGISTRY.
+// Exercise configuration registry.
 // Thresholds are provisional prototype values pending clinical validation.
 export const EXERCISE_REGISTRY = {
   "Shoulder Abduction": {
@@ -94,8 +94,13 @@ export const EXERCISE_REGISTRY = {
     secondaryRange: [90.0, 180.0],
     asymmetryLabel: "Arm Asymmetry",
     asymmetryThreshold: 15.0,
-    elbowBendThreshold: 145.0,
-    maxBackLean: 18.0,
+    elbowBendThreshold: 148.0,
+    maxBackLean: 14.0,
+    maxBackDelta: 10.0,
+    maxLateralLean: 11.0,
+    maxSpeedDegPerSec: 115.0,
+    checkShrug: true,
+    expectedPlane: "frontal",
     use3dInFront: false,
     primaryTriplets: [
       [23, 11, 13],
@@ -105,10 +110,10 @@ export const EXERCISE_REGISTRY = {
       [11, 13, 15],
       [12, 14, 16],
     ],
-    raiseCue: "Raise higher",
-    peakCue: "Good height",
+    raiseCue: "Raise arms out to sides",
+    peakCue: "Good height — hold briefly",
     returnCue: "Lower slowly",
-    restCue: "Arms down",
+    restCue: "Stand tall, arms relaxed",
     highCategory: ["Full Abduction", 120.0, "Target Raise"],
   },
   "Shoulder Flexion": {
@@ -129,9 +134,14 @@ export const EXERCISE_REGISTRY = {
     barRange: [0.0, 170.0],
     secondaryRange: [90.0, 180.0],
     asymmetryLabel: "Arm Asymmetry",
-    asymmetryThreshold: 18.0,
-    elbowBendThreshold: 140.0,
-    maxBackLean: 20.0,
+    asymmetryThreshold: 16.0,
+    elbowBendThreshold: 150.0,
+    maxBackLean: 16.0,
+    maxBackDelta: 10.0,
+    maxLateralLean: 11.0,
+    maxSpeedDegPerSec: 115.0,
+    checkShrug: true,
+    expectedPlane: "sagittal",
     use3dInFront: false,
     primaryTriplets: [
       [23, 11, 13],
@@ -141,10 +151,10 @@ export const EXERCISE_REGISTRY = {
       [11, 13, 15],
       [12, 14, 16],
     ],
-    raiseCue: "Lift arm higher",
-    peakCue: "Good reach",
+    raiseCue: "Lift arm forward smoothly",
+    peakCue: "Good reach — keep ribs down",
     returnCue: "Lower with control",
-    restCue: "Arms at side",
+    restCue: "Stand tall, arms at side",
     highCategory: ["Overhead Flexion", 140.0, "Target Flexion"],
   },
   "Overhead Press": {
@@ -165,9 +175,13 @@ export const EXERCISE_REGISTRY = {
     barRange: [60.0, 180.0],
     secondaryRange: [60.0, 180.0],
     asymmetryLabel: "Arm Asymmetry",
-    asymmetryThreshold: 18.0,
+    asymmetryThreshold: 15.0,
     elbowBendThreshold: null,
-    maxBackLean: 22.0,
+    maxBackLean: 15.0,
+    maxBackDelta: 10.0,
+    maxLateralLean: 11.0,
+    maxSpeedDegPerSec: 130.0,
+    checkShrug: true,
     use3dInFront: false,
     primaryTriplets: [
       [23, 11, 13],
@@ -177,7 +191,7 @@ export const EXERCISE_REGISTRY = {
       [11, 13, 15],
       [12, 14, 16],
     ],
-    raiseCue: "Press higher",
+    raiseCue: "Press evenly overhead",
     peakCue: "Full lockout",
     returnCue: "Lower to shoulders",
     restCue: "Ready to press",
@@ -201,9 +215,14 @@ export const EXERCISE_REGISTRY = {
     barRange: [30.0, 180.0],
     secondaryRange: [0.0, 90.0],
     asymmetryLabel: "Arm Asymmetry",
-    asymmetryThreshold: 15.0,
+    asymmetryThreshold: 14.0,
     elbowBendThreshold: null,
-    maxBackLean: 18.0,
+    maxBackLean: 14.0,
+    maxBackDelta: 10.0,
+    maxLateralLean: 10.0,
+    maxSpeedDegPerSec: 140.0,
+    maxShoulderSwing: 32.0,
+    checkShrug: true,
     use3dInFront: false,
     primaryTriplets: [
       [11, 13, 15],
@@ -213,10 +232,10 @@ export const EXERCISE_REGISTRY = {
       [23, 11, 13],
       [24, 12, 14],
     ],
-    raiseCue: "Curl higher",
+    raiseCue: "Curl smoothly — elbows pinned",
     peakCue: "Good flexion",
-    returnCue: "Extend slowly",
-    restCue: "Arm extended",
+    returnCue: "Lower with control",
+    restCue: "Arm straight at side",
     highCategory: ["Full Flexion", 45.0, "Normal Flexion"],
   },
   "Knee Extension": {
@@ -237,9 +256,13 @@ export const EXERCISE_REGISTRY = {
     barRange: [60.0, 180.0],
     secondaryRange: [60.0, 180.0],
     asymmetryLabel: "Leg Asymmetry",
-    asymmetryThreshold: 20.0,
+    asymmetryThreshold: 18.0,
     elbowBendThreshold: null,
-    maxBackLean: 28.0,
+    maxBackLean: 22.0,
+    maxBackDelta: 12.0,
+    maxLateralLean: 14.0,
+    maxSpeedDegPerSec: 130.0,
+    checkHipLift: true,
     use3dInFront: false,
     primaryTriplets: [
       [23, 25, 27],
@@ -250,8 +273,8 @@ export const EXERCISE_REGISTRY = {
       [12, 24, 26],
     ],
     raiseCue: "Extend knee fully",
-    peakCue: "Full extension",
-    returnCue: "Bend slowly",
+    peakCue: "Full extension — hold",
+    returnCue: "Lower slowly",
     restCue: "Start seated/bent",
     highCategory: ["Full Extension", 166.0, "Target Extension"],
   },
@@ -275,7 +298,12 @@ export const EXERCISE_REGISTRY = {
     asymmetryLabel: null,
     asymmetryThreshold: null,
     elbowBendThreshold: null,
-    maxBackLean: 18.0,
+    maxBackLean: 14.0,
+    maxBackDelta: 10.0,
+    maxLateralLean: 10.0,
+    maxSpeedDegPerSec: 75.0,
+    minKneeStraight: 155.0,
+    checkHipHike: true,
     use3dInFront: false,
     mode: "leg_from_vertical",
     primaryTriplets: [
@@ -286,23 +314,208 @@ export const EXERCISE_REGISTRY = {
       [23, 25, 27],
       [24, 26, 28],
     ],
-    raiseCue: "Lift leg wider",
-    peakCue: "Good abduction",
-    returnCue: "Lower slowly",
-    restCue: "Legs together",
+    raiseCue: "Lift leg out smoothly",
+    peakCue: "Good lift — torso tall",
+    returnCue: "Lower with control",
+    restCue: "Stand tall, legs together",
     highCategory: ["Full Abduction", 40.0, "Target Abduction"],
   },
 };
 
-export const ISSUE_PROMPTS = {
-  "Excessive Forward Lean": "Chest up",
-  "Asymmetrical Squat": "Balance both legs",
-  "Hip Asymmetry": "Level your hips",
-  "Hip Hinge (Bend Knees)": "Bend knees",
-  "Arm Asymmetry": "Balance both arms",
-  "Leg Asymmetry": "Balance both legs",
-  "Elbow Bend": "Straighten elbows",
-  "Trunk Lean": "Stand upright",
+export const ISSUE_META = {
+  "Excessive Forward Lean": {
+    priority: 1,
+    zone: "trunk",
+    severity: "alert",
+    cue: "Lift your chest — keep back tall",
+    voice: "Chest up",
+  },
+  "Trunk Lean": {
+    priority: 1,
+    zone: "trunk",
+    severity: "alert",
+    cue: "Keep your back upright (avoid arching)",
+    voice: "Keep back straight",
+  },
+  "Lateral Trunk Lean": {
+    priority: 2,
+    zone: "trunk",
+    severity: "alert",
+    cue: "Keep your torso centered over your hips",
+    voice: "Stay centered",
+  },
+  "Knee Valgus": {
+    priority: 2,
+    zone: "knee",
+    severity: "alert",
+    cue: "Press knees gently outward over toes",
+    voice: "Knees out",
+  },
+  "Shoulder Shrug": {
+    priority: 3,
+    zone: "shoulder",
+    severity: "warn",
+    cue: "Relax your shoulders away from your ears",
+    voice: "Relax shoulders",
+  },
+  "Hip Hinge (Bend Knees)": {
+    priority: 3,
+    zone: "hip",
+    severity: "warn",
+    cue: "Bend your knees as you lower",
+    voice: "Bend knees",
+  },
+  "Elbow Bend": {
+    priority: 4,
+    zone: "elbow",
+    severity: "warn",
+    cue: "Straighten your elbow as you lift",
+    voice: "Straighten elbow",
+  },
+  "Shoulder Swinging": {
+    priority: 4,
+    zone: "shoulder",
+    severity: "warn",
+    cue: "Keep your upper arm tucked still",
+    voice: "Keep elbow still",
+  },
+  "Knee Bend": {
+    priority: 4,
+    zone: "knee",
+    severity: "warn",
+    cue: "Keep your lifted leg straight",
+    voice: "Keep knee straight",
+  },
+  "Hip Hike": {
+    priority: 4,
+    zone: "hip",
+    severity: "warn",
+    cue: "Keep your pelvis level",
+    voice: "Level your hips",
+  },
+  "Hip Lift": {
+    priority: 4,
+    zone: "hip",
+    severity: "warn",
+    cue: "Keep your thigh resting steady",
+    voice: "Keep hip steady",
+  },
+  "Hip Shift": {
+    priority: 5,
+    zone: "hip",
+    severity: "warn",
+    cue: "Center weight between both feet",
+    voice: "Center your weight",
+  },
+  "Hip Asymmetry": {
+    priority: 5,
+    zone: "hip",
+    severity: "warn",
+    cue: "Level both hips",
+    voice: "Level your hips",
+  },
+  "Asymmetrical Squat": {
+    priority: 5,
+    zone: "knee",
+    severity: "warn",
+    cue: "Balance both legs evenly",
+    voice: "Balance both legs",
+  },
+  "Arm Asymmetry": {
+    priority: 5,
+    zone: "arms",
+    severity: "warn",
+    cue: "Raise both arms evenly",
+    voice: "Balance both arms",
+  },
+  "Leg Asymmetry": {
+    priority: 5,
+    zone: "knee",
+    severity: "warn",
+    cue: "Extend both legs evenly",
+    voice: "Balance both legs",
+  },
+  "Torso Rotation": {
+    priority: 6,
+    zone: "trunk",
+    severity: "warn",
+    cue: "Keep your chest facing forward",
+    voice: "Don't twist torso",
+  },
+  "Arm Drifting Out": {
+    priority: 6,
+    zone: "arms",
+    severity: "warn",
+    cue: "Keep your arm moving straight in front",
+    voice: "Keep arm in front",
+  },
+  "Arm Drifting Forward": {
+    priority: 6,
+    zone: "arms",
+    severity: "warn",
+    cue: "Lift your arm straight out to the side",
+    voice: "Lift out to side",
+  },
+  "Too Fast / Momentum": {
+    priority: 7,
+    zone: "pace",
+    severity: "warn",
+    cue: "Slow down — avoid swinging with momentum",
+    voice: "Move slower",
+  },
+};
+
+export const ISSUE_PROMPTS = Object.fromEntries(
+  Object.entries(ISSUE_META).map(([k, v]) => [k, v.voice])
+);
+
+export const EXERCISE_CHECKLISTS = {
+  "Shoulder Flexion": [
+    { id: "trunk", label: "Back upright", issues: ["Trunk Lean", "Lateral Trunk Lean", "Torso Rotation"] },
+    { id: "elbow", label: "Elbows straight", issues: ["Elbow Bend"] },
+    { id: "shoulder", label: "Shoulders relaxed", issues: ["Shoulder Shrug"] },
+    { id: "path", label: "Arm straight ahead", issues: ["Arm Drifting Out", "Arm Asymmetry"] },
+    { id: "pace", label: "Controlled pace", issues: ["Too Fast / Momentum"] },
+  ],
+  "Shoulder Abduction": [
+    { id: "trunk", label: "Torso upright", issues: ["Trunk Lean", "Lateral Trunk Lean", "Torso Rotation"] },
+    { id: "elbow", label: "Elbows straight", issues: ["Elbow Bend"] },
+    { id: "shoulder", label: "Shoulders relaxed", issues: ["Shoulder Shrug"] },
+    { id: "path", label: "Arms out to side", issues: ["Arm Drifting Forward", "Arm Asymmetry"] },
+    { id: "pace", label: "Controlled pace", issues: ["Too Fast / Momentum"] },
+  ],
+  "Overhead Press": [
+    { id: "trunk", label: "No back arch", issues: ["Trunk Lean", "Lateral Trunk Lean", "Torso Rotation"] },
+    { id: "shoulder", label: "Shoulders down", issues: ["Shoulder Shrug"] },
+    { id: "symmetry", label: "Even press", issues: ["Arm Asymmetry"] },
+    { id: "pace", label: "Controlled pace", issues: ["Too Fast / Momentum"] },
+  ],
+  "Elbow Flexion": [
+    { id: "trunk", label: "Torso still", issues: ["Trunk Lean", "Lateral Trunk Lean", "Torso Rotation"] },
+    { id: "swing", label: "Upper arm pinned", issues: ["Shoulder Swinging"] },
+    { id: "shoulder", label: "Shoulders relaxed", issues: ["Shoulder Shrug"] },
+    { id: "symmetry", label: "Even curl", issues: ["Arm Asymmetry"] },
+    { id: "pace", label: "Controlled pace", issues: ["Too Fast / Momentum"] },
+  ],
+  "Knee Extension": [
+    { id: "trunk", label: "Back supported", issues: ["Trunk Lean", "Lateral Trunk Lean"] },
+    { id: "hip", label: "Thigh stays down", issues: ["Hip Lift"] },
+    { id: "symmetry", label: "Even extension", issues: ["Leg Asymmetry"] },
+    { id: "pace", label: "Controlled pace", issues: ["Too Fast / Momentum"] },
+  ],
+  "Hip Abduction": [
+    { id: "trunk", label: "No side lean", issues: ["Trunk Lean", "Lateral Trunk Lean"] },
+    { id: "hip", label: "Pelvis level", issues: ["Hip Hike"] },
+    { id: "knee", label: "Knee straight", issues: ["Knee Bend"] },
+    { id: "pace", label: "Controlled pace", issues: ["Too Fast / Momentum"] },
+  ],
+  Squat: [
+    { id: "trunk", label: "Chest upright", issues: ["Excessive Forward Lean", "Hip Hinge (Bend Knees)"] },
+    { id: "valgus", label: "Knees aligned", issues: ["Knee Valgus"] },
+    { id: "balance", label: "Balanced legs", issues: ["Asymmetrical Squat"] },
+    { id: "hips", label: "Level hips", issues: ["Hip Asymmetry", "Hip Shift"] },
+    { id: "pace", label: "Controlled pace", issues: ["Too Fast / Momentum"] },
+  ],
 };
 
 function clamp(value, low, high) {
@@ -1211,18 +1424,29 @@ export function createRehabExerciseAnalyzer(exerciseName) {
     activePrimary = null,
     activeSecondary = null,
     backAngle = null,
+    baseBackAngle = null,
+    baseSecondaryAngle = null,
     currentState = state,
   } = {}) => {
     const issues = [];
-    if (config.maxBackLean !== null && backAngle !== null && backAngle > config.maxBackLean) {
+    const backDelta =
+      backAngle !== null && baseBackAngle !== null ? Math.abs(backAngle - baseBackAngle) : 0;
+    const exceededAbsoluteBack =
+      config.maxBackLean !== null && backAngle !== null && backAngle > config.maxBackLean;
+    const exceededDeltaBack =
+      config.maxBackDelta !== undefined &&
+      config.maxBackDelta !== null &&
+      baseBackAngle !== null &&
+      backDelta > config.maxBackDelta;
+    if (exceededAbsoluteBack || exceededDeltaBack) {
       issues.push("Trunk Lean");
     }
 
     const activelyMoving =
       activePrimary !== null &&
       (config.direction === "raise"
-        ? activePrimary > config.restThreshold + 18.0
-        : activePrimary < config.restThreshold - 18.0);
+        ? activePrimary > config.restThreshold + 12.0
+        : activePrimary < config.restThreshold - 12.0);
 
     if (
       config.asymmetryLabel &&
@@ -1236,15 +1460,52 @@ export function createRehabExerciseAnalyzer(exerciseName) {
       issues.push(config.asymmetryLabel);
     }
 
+    // Catch bent elbows on shoulder flexion/abduction from early lift (>35°) through peak
     if (
       config.elbowBendThreshold !== null &&
-      (currentState === "RAISING" || currentState === "PEAK") &&
+      (currentState === "RAISING" || currentState === "PEAK" || activelyMoving) &&
       activeSecondary !== null &&
       activePrimary !== null &&
-      activePrimary > 50.0 &&
+      activePrimary > 35.0 &&
       activeSecondary < config.elbowBendThreshold
     ) {
       issues.push("Elbow Bend");
+    }
+
+    // Elbow Flexion: catch upper arm swinging away from torso
+    if (
+      config.maxShoulderSwing !== undefined &&
+      config.maxShoulderSwing !== null &&
+      currentState !== "READY" &&
+      activeSecondary !== null &&
+      (activeSecondary > config.maxShoulderSwing ||
+        (baseSecondaryAngle !== null && activeSecondary - baseSecondaryAngle > 20.0))
+    ) {
+      issues.push("Shoulder Swinging");
+    }
+
+    // Hip Abduction: catch lifted knee bending instead of straight-leg raise
+    if (
+      config.minKneeStraight !== undefined &&
+      config.minKneeStraight !== null &&
+      (currentState === "RAISING" || currentState === "PEAK") &&
+      activePrimary !== null &&
+      activePrimary > 18.0 &&
+      activeSecondary !== null &&
+      activeSecondary < config.minKneeStraight
+    ) {
+      issues.push("Knee Bend");
+    }
+
+    // Knee Extension: catch thigh/hip lifting sharply off support
+    if (
+      config.checkHipLift &&
+      (currentState === "RAISING" || currentState === "PEAK") &&
+      baseSecondaryAngle !== null &&
+      activeSecondary !== null &&
+      Math.abs(activeSecondary - baseSecondaryAngle) > 20.0
+    ) {
+      issues.push("Hip Lift");
     }
 
     return issues;
@@ -1328,14 +1589,27 @@ export function computeRehabAngles({
         ? calculateAngle(pt(rtP[0]), pt(rtP[1]), pt(rtP[2]))
         : null;
 
-  const leftSecondary =
-    leftSecOk && !isForeshortened(ltS)
-      ? calculateAngle(pt(ltS[0]), pt(ltS[1]), pt(ltS[2]))
-      : null;
-  const rightSecondary =
-    rightSecOk && !isForeshortened(rtS)
-      ? calculateAngle(pt(rtS[0]), pt(rtS[1]), pt(rtS[2]))
-      : null;
+  const pt3dOr2d = (i) => {
+    if (worldLandmarks && worldLandmarks[i]) {
+      return [worldLandmarks[i].x, worldLandmarks[i].y, worldLandmarks[i].z];
+    }
+    return floatPoints[i];
+  };
+
+  const leftSecondary = leftSecOk
+    ? worldLandmarks
+      ? calculateAngle(pt3dOr2d(ltS[0]), pt3dOr2d(ltS[1]), pt3dOr2d(ltS[2]))
+      : !isForeshortened(ltS)
+        ? calculateAngle(pt(ltS[0]), pt(ltS[1]), pt(ltS[2]))
+        : null
+    : null;
+  const rightSecondary = rightSecOk
+    ? worldLandmarks
+      ? calculateAngle(pt3dOr2d(rtS[0]), pt3dOr2d(rtS[1]), pt3dOr2d(rtS[2]))
+      : !isForeshortened(rtS)
+        ? calculateAngle(pt(rtS[0]), pt(rtS[1]), pt(rtS[2]))
+        : null
+    : null;
 
   let backAngle = null;
   if (leftTrOk && rightTrOk) {
@@ -1383,7 +1657,68 @@ export function computeRehabAngles({
 }
 
 /**
- * Map a prescribed exercise name or target joint to one of Darshan's 7 exercises.
+ * Return UI metadata and threshold bounds for any supported exercise.
+ */
+export function getExerciseMeta(exerciseKey = "Squat") {
+  if (exerciseKey === "Squat" || !EXERCISE_REGISTRY[exerciseKey]) {
+    return {
+      key: "Squat",
+      displayName: "Squat",
+      shortLabel: "SQUAT",
+      group: "lower",
+      viewHint: "Side or front view",
+      direction: "lower",
+      restThreshold: 160,
+      targetThreshold: 100,
+      primaryLabel: "Knee angle",
+      secondaryLabel: "Hip angle",
+      restCue: "Stand tall to begin",
+      peakCue: "Depth reached",
+    };
+  }
+  const cfg = EXERCISE_REGISTRY[exerciseKey];
+  return {
+    key: exerciseKey,
+    displayName: cfg.displayName,
+    shortLabel: cfg.shortLabel,
+    group: cfg.group,
+    viewHint: cfg.viewHint,
+    direction: cfg.direction,
+    restThreshold: cfg.restThreshold,
+    targetThreshold: cfg.targetThreshold,
+    primaryLabel: cfg.primaryLeftLabel
+      .replace(/^LEFT\s+/, "")
+      .toLowerCase()
+      .replace(/^\w/, (c) => c.toUpperCase()),
+    secondaryLabel: cfg.secondaryLabel
+      .toLowerCase()
+      .replace(/^\w/, (c) => c.toUpperCase()),
+    restCue: cfg.restCue,
+    peakCue: cfg.peakCue,
+  };
+}
+
+/**
+ * Compute 0–100% progress from rest position toward target angle for live HUD gauges.
+ */
+export function computeRepProgress(exerciseKey, angle) {
+  if (typeof angle !== "number" || !Number.isFinite(angle)) {
+    return { percent: 0, atTarget: false };
+  }
+  const meta = getExerciseMeta(exerciseKey);
+  const span = Math.abs(meta.targetThreshold - meta.restThreshold);
+  if (span < 1) return { percent: 0, atTarget: false };
+
+  if (meta.direction === "raise") {
+    const percent = clamp(((angle - meta.restThreshold) / span) * 100, 0, 100);
+    return { percent: Math.round(percent), atTarget: angle >= meta.targetThreshold };
+  }
+  const percent = clamp(((meta.restThreshold - angle) / span) * 100, 0, 100);
+  return { percent: Math.round(percent), atTarget: angle <= meta.targetThreshold };
+}
+
+/**
+ * Map a prescribed exercise name or target joint to one of the 7 supported exercises.
  */
 export function matchExerciseKey(exerciseName = "", targetJoint = "") {
   const name = String(exerciseName || "").toLowerCase();
@@ -1434,7 +1769,7 @@ export function matchExerciseKey(exerciseName = "", targetJoint = "") {
 
 /**
  * Format one completed rep from SquatAnalyzer or RehabExerciseAnalyzer into Movexa's
- * backend RepMetricCreate contract while keeping every Darshan biomechanics metric.
+ * backend RepMetricCreate contract while preserving all biomechanics metrics.
  */
 export function formatRepForBackend({
   rep,
@@ -1477,8 +1812,321 @@ export function formatRepForBackend({
   };
 }
 
+function wrapAngleRad(rad) {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 /**
- * High-level stateful frame orchestrator mirroring Darshan's camera.py main loop.
+ * Sort active compensation issues by clinical priority so the UI shows one clear cue at a time.
+ */
+export function prioritizeIssues(issues = []) {
+  return [...new Set(issues)].sort(
+    (a, b) => (ISSUE_META[a]?.priority ?? 99) - (ISSUE_META[b]?.priority ?? 99)
+  );
+}
+
+/**
+ * Detect secondary compensatory / unnecessary movements across front, side, and 3D views.
+ * Pure function so every clinical check can be unit-tested independently.
+ */
+export function detectExtraCompensations({
+  exerciseName = "Squat",
+  landmarks = null,
+  floatPoints = null,
+  worldLandmarks = null,
+  selectedSide = null,
+  activePrimary = null,
+  phase = "READY",
+  effectiveView = "SIDE",
+  visibilityThreshold = 0.5,
+  angularSpeedDegPerSec = null,
+  baseline = {},
+} = {}) {
+  const issues = [];
+  if (!Array.isArray(landmarks) || !Array.isArray(floatPoints) || landmarks.length < 29) {
+    return issues;
+  }
+
+  const isSquat = exerciseName === "Squat";
+  const cfg = isSquat ? null : EXERCISE_REGISTRY[exerciseName];
+  const isAtRest = phase === "READY" || phase === "STANDING";
+  const isActiveMotion = isSquat
+    ? phase !== "STANDING" && (activePrimary === null || activePrimary < 152)
+    : !isAtRest;
+
+  const shLOk = checkLandmarks(landmarks, [11], visibilityThreshold);
+  const shROk = checkLandmarks(landmarks, [12], visibilityThreshold);
+  const hpLOk = checkLandmarks(landmarks, [23], visibilityThreshold);
+  const hpROk = checkLandmarks(landmarks, [24], visibilityThreshold);
+  const bothShoulders = shLOk && shROk;
+  const bothHips = hpLOk && hpROk;
+
+  const torsoLen =
+    bothShoulders && bothHips
+      ? Math.max(
+          1,
+          Math.hypot(
+            (floatPoints[11][0] + floatPoints[12][0]) / 2 -
+              (floatPoints[23][0] + floatPoints[24][0]) / 2,
+            (floatPoints[11][1] + floatPoints[12][1]) / 2 -
+              (floatPoints[23][1] + floatPoints[24][1]) / 2
+          )
+        )
+      : shLOk && hpLOk
+        ? Math.max(1, Math.hypot(floatPoints[11][0] - floatPoints[23][0], floatPoints[11][1] - floatPoints[23][1]))
+        : shROk && hpROk
+          ? Math.max(1, Math.hypot(floatPoints[12][0] - floatPoints[24][0], floatPoints[12][1] - floatPoints[24][1]))
+          : 0;
+
+  const shoulderWidth =
+    bothShoulders ? Math.abs(floatPoints[12][0] - floatPoints[11][0]) : 0;
+  const isFrontish =
+    effectiveView === "FRONT" || (torsoLen > 1 && shoulderWidth / torsoLen > 0.3);
+
+  // 1. Lateral trunk lean (side-bending in front view)
+  if (bothShoulders && bothHips && isFrontish) {
+    const shMidX = (floatPoints[11][0] + floatPoints[12][0]) / 2;
+    const shMidY = (floatPoints[11][1] + floatPoints[12][1]) / 2;
+    const hpMidX = (floatPoints[23][0] + floatPoints[24][0]) / 2;
+    const hpMidY = (floatPoints[23][1] + floatPoints[24][1]) / 2;
+    const latDeg =
+      (Math.atan2(Math.abs(shMidX - hpMidX), Math.max(1, Math.abs(hpMidY - shMidY))) * 180) /
+      Math.PI;
+    const maxLat = cfg?.maxLateralLean ?? 14.0;
+    if (latDeg > maxLat) {
+      issues.push("Lateral Trunk Lean");
+    }
+  }
+
+  // 2. Shoulder hiking / shrugging (upper-trap substitution)
+  if (cfg?.checkShrug && isActiveMotion && torsoLen > 1) {
+    // Allow natural scapular elevation near full overhead reach (>115° flexion/abd, >148° press)
+    const shrugCap = exerciseName === "Overhead Press" ? 148 : 115;
+    if (activePrimary === null || activePrimary <= shrugCap) {
+      const earShL =
+        checkLandmarks(landmarks, [7, 11], 0.4) && floatPoints[11][1] > floatPoints[7][1]
+          ? (floatPoints[11][1] - floatPoints[7][1]) / torsoLen
+          : null;
+      const earShR =
+        checkLandmarks(landmarks, [8, 12], 0.4) && floatPoints[12][1] > floatPoints[8][1]
+          ? (floatPoints[12][1] - floatPoints[8][1]) / torsoLen
+          : null;
+      const shrunkL =
+        earShL !== null &&
+        baseline.leftEarShRatio > 0 &&
+        earShL < baseline.leftEarShRatio * 0.78;
+      const shrunkR =
+        earShR !== null &&
+        baseline.rightEarShRatio > 0 &&
+        earShR < baseline.rightEarShRatio * 0.78;
+
+      let unevenSh = false;
+      if (bothShoulders && isFrontish && selectedSide) {
+        const activeShY =
+          selectedSide === "LEFT" ? floatPoints[11][1] : floatPoints[12][1];
+        const otherShY =
+          selectedSide === "LEFT" ? floatPoints[12][1] : floatPoints[11][1];
+        // Smaller Y = higher on screen
+        if ((otherShY - activeShY) / torsoLen > 0.13) {
+          unevenSh = true;
+        }
+      }
+      if (shrunkL || shrunkR || unevenSh) {
+        issues.push("Shoulder Shrug");
+      }
+    }
+  }
+
+  // 3. Torso rotation / twist (3D world yaw difference between shoulders & pelvis)
+  if (worldLandmarks && worldLandmarks.length >= 25 && bothShoulders && bothHips && isActiveMotion) {
+    const shL = worldLandmarks[11];
+    const shR = worldLandmarks[12];
+    const hpL = worldLandmarks[23];
+    const hpR = worldLandmarks[24];
+    const shSpan = Math.hypot(shR.x - shL.x, shR.z - shL.z);
+    const hpSpan = Math.hypot(hpR.x - hpL.x, hpR.z - hpL.z);
+    if (shSpan > 0.12 && hpSpan > 0.1) {
+      const shYaw = Math.atan2(shR.z - shL.z, shR.x - shL.x);
+      const hpYaw = Math.atan2(hpR.z - hpL.z, hpR.x - hpL.x);
+      const yawDiffDeg = (Math.abs(wrapAngleRad(shYaw - hpYaw)) * 180) / Math.PI;
+      if (yawDiffDeg > 22.0) {
+        issues.push("Torso Rotation");
+      }
+    }
+  }
+
+  // 4. Arm movement plane drift (front raise drifting sideways or lateral raise drifting forward)
+  if (
+    cfg?.expectedPlane &&
+    worldLandmarks &&
+    worldLandmarks.length >= 25 &&
+    bothHips &&
+    selectedSide &&
+    isActiveMotion &&
+    activePrimary !== null &&
+    activePrimary > 45 &&
+    activePrimary < 145
+  ) {
+    const shIdx = selectedSide === "LEFT" ? 11 : 12;
+    const elIdx = selectedSide === "LEFT" ? 13 : 14;
+    if (checkLandmarks(landmarks, [shIdx, elIdx], 0.45)) {
+      const hpL = worldLandmarks[23];
+      const hpR = worldLandmarks[24];
+      const lx = hpR.x - hpL.x;
+      const lz = hpR.z - hpL.z;
+      const lMag = Math.hypot(lx, lz);
+      if (lMag > 0.1) {
+        const uLatX = lx / lMag;
+        const uLatZ = lz / lMag;
+        const uFwdX = -uLatZ;
+        const uFwdZ = uLatX;
+        const ax = worldLandmarks[elIdx].x - worldLandmarks[shIdx].x;
+        const az = worldLandmarks[elIdx].z - worldLandmarks[shIdx].z;
+        const armHoriz = Math.hypot(ax, az);
+        if (armHoriz > 0.08) {
+          const latProj = Math.abs(ax * uLatX + az * uLatZ);
+          const fwdProj = Math.abs(ax * uFwdX + az * uFwdZ);
+          if (cfg.expectedPlane === "sagittal" && latProj > Math.max(0.05, fwdProj) * 1.15) {
+            issues.push("Arm Drifting Out");
+          } else if (
+            cfg.expectedPlane === "frontal" &&
+            fwdProj > Math.max(0.05, latProj) * 1.15
+          ) {
+            issues.push("Arm Drifting Forward");
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Hip Abduction: pelvic hiking / drop in front view
+  if (cfg?.checkHipHike && bothHips && isFrontish && isActiveMotion && (activePrimary ?? 0) > 16) {
+    const pelvisTiltDeg =
+      (Math.atan2(
+        Math.abs(floatPoints[24][1] - floatPoints[23][1]),
+        Math.max(1, Math.abs(floatPoints[24][0] - floatPoints[23][0]))
+      ) *
+        180) /
+      Math.PI;
+    if (pelvisTiltDeg > 11.0) {
+      issues.push("Hip Hike");
+    }
+  }
+
+  // 6. Squat: Knee Valgus & Lateral Hip Shift in front view
+  if (
+    isSquat &&
+    isFrontish &&
+    activePrimary !== null &&
+    activePrimary < 148 &&
+    checkLandmarks(landmarks, [23, 24, 25, 26, 27, 28], visibilityThreshold)
+  ) {
+    const kneeW = Math.abs(floatPoints[26][0] - floatPoints[25][0]);
+    const ankleW = Math.abs(floatPoints[28][0] - floatPoints[27][0]);
+    const hipW = Math.abs(floatPoints[24][0] - floatPoints[23][0]);
+    if (ankleW > 10) {
+      const ratio = kneeW / ankleW;
+      const baseRatio = baseline.kneeAnkleRatio;
+      if (ratio < 0.78 || (baseRatio > 0 && ratio < baseRatio * 0.8)) {
+        issues.push("Knee Valgus");
+      }
+    }
+    if (hipW > 10) {
+      const hipMidX = (floatPoints[23][0] + floatPoints[24][0]) / 2;
+      const ankleMidX = (floatPoints[27][0] + floatPoints[28][0]) / 2;
+      if (Math.abs(hipMidX - ankleMidX) / hipW > 0.18) {
+        issues.push("Hip Shift");
+      }
+    }
+  }
+
+  // 7. Excessive speed / jerky momentum
+  const maxSpeed = cfg?.maxSpeedDegPerSec ?? 120.0;
+  if (
+    isActiveMotion &&
+    angularSpeedDegPerSec !== null &&
+    Number.isFinite(angularSpeedDegPerSec) &&
+    angularSpeedDegPerSec > maxSpeed
+  ) {
+    issues.push("Too Fast / Momentum");
+  }
+
+  return issues;
+}
+
+/**
+ * Build an exercise-specific real-time Form Checklist for transparent coaching UI.
+ */
+export function buildFormChecklist({
+  exerciseName = "Squat",
+  isConfident = false,
+  activeIssues = [],
+  trunkAngle = null,
+  activeSecondary = null,
+  angularSpeedDegPerSec = null,
+} = {}) {
+  const template = EXERCISE_CHECKLISTS[exerciseName] || EXERCISE_CHECKLISTS.Squat;
+  const issueSet = new Set(activeIssues);
+
+  return template.map((item) => {
+    const hit = item.issues.find((iss) => issueSet.has(iss)) || null;
+    if (!isConfident) {
+      return { id: item.id, label: item.label, status: "pending", detail: "Waiting", issue: null };
+    }
+    if (hit) {
+      let detail = hit;
+      if (hit === "Trunk Lean" || hit === "Excessive Forward Lean") {
+        detail = trunkAngle !== null ? `${Math.round(trunkAngle)}° lean` : hit;
+      } else if (hit === "Elbow Bend" && activeSecondary !== null) {
+        detail = `Bent ${Math.round(activeSecondary)}°`;
+      } else if (hit === "Knee Bend" && activeSecondary !== null) {
+        detail = `Bent ${Math.round(activeSecondary)}°`;
+      } else if (hit === "Too Fast / Momentum") {
+        detail = "Slow down";
+      } else if (hit === "Shoulder Shrug") {
+        detail = "Relax down";
+      } else if (hit === "Shoulder Swinging") {
+        detail = "Keep still";
+      } else if (hit === "Knee Valgus") {
+        detail = "Knees out";
+      } else if (hit === "Hip Hike") {
+        detail = "Level hips";
+      } else if (hit === "Arm Drifting Out") {
+        detail = "Keep in front";
+      } else if (hit === "Arm Drifting Forward") {
+        detail = "Out to side";
+      } else if (hit === "Lateral Trunk Lean") {
+        detail = "Side lean";
+      } else if (hit === "Torso Rotation") {
+        detail = "Don't twist";
+      }
+      const severity = ISSUE_META[hit]?.severity || "warn";
+      return {
+        id: item.id,
+        label: item.label,
+        status: severity === "alert" ? "alert" : "warn",
+        detail,
+        issue: hit,
+      };
+    }
+
+    let okDetail = "Good";
+    if (item.id === "elbow" && activeSecondary !== null) {
+      okDetail = `${Math.round(activeSecondary)}°`;
+    } else if (item.id === "trunk" && trunkAngle !== null) {
+      okDetail = `${Math.round(trunkAngle)}°`;
+    } else if (item.id === "pace" && angularSpeedDegPerSec !== null && angularSpeedDegPerSec > 8) {
+      okDetail = "Steady";
+    }
+    return { id: item.id, label: item.label, status: "ok", detail: okDetail, issue: null };
+  });
+}
+
+/**
+ * High-level stateful frame orchestrator for live in-browser rep and posture tracking.
  */
 export function createFrameAnalyzer({
   exerciseKey = "Squat",
@@ -1506,6 +2154,14 @@ export function createFrameAnalyzer({
   let lastEffectiveView = null;
   let baselineHipY = null;
   let baselineThighLen = null;
+  let baseTrunkAngle = null;
+  let baseLeftEarShRatio = null;
+  let baseRightEarShRatio = null;
+  let baseSecondaryAngle = null;
+  let baseKneeAnkleRatio = null;
+  let prevPrimaryAngle = null;
+  let prevPrimaryTimeMs = null;
+  let smoothedSpeedDegPerSec = 0;
   let issueStreaks = new Map();
   let totalRepsRecorded = 0;
   let nextBackendRepNumber = existingRepCount + 1;
@@ -1519,6 +2175,14 @@ export function createFrameAnalyzer({
     frontEstimator.reset();
     baselineHipY = null;
     baselineThighLen = null;
+    baseTrunkAngle = null;
+    baseLeftEarShRatio = null;
+    baseRightEarShRatio = null;
+    baseSecondaryAngle = null;
+    baseKneeAnkleRatio = null;
+    prevPrimaryAngle = null;
+    prevPrimaryTimeMs = null;
+    smoothedSpeedDegPerSec = 0;
     lastEffectiveView = null;
     issueStreaks = new Map();
   };
@@ -1605,6 +2269,13 @@ export function createFrameAnalyzer({
         leftSecConfident: false,
         rightSecConfident: false,
         compensationIssues: [],
+        priorityIssue: null,
+        priorityCue: null,
+        faultZones: [],
+        angularSpeedDegPerSec: 0,
+        baselineReady: false,
+        readiness: { poseDetected: false, bodyFramed: false, baselineReady: false },
+        formChecklist: buildFormChecklist({ exerciseName: activeExercise, isConfident: false }),
         leaningWithoutSquat: false,
         feedbackText: "No pose detected — step into frame",
         newRepMetric: null,
@@ -1794,7 +2465,81 @@ export function createFrameAnalyzer({
               : null;
         }
 
-        const rawIssues = detectSquatCompensations({
+        // Update resting posture baseline while upright at rest
+        const atRestNow = isSquat ? phase === "STANDING" : phase === "READY";
+        if (atRestNow && (trunkAngle === null || trunkAngle <= 20)) {
+          const blend = (prev, next) =>
+            next === null || !Number.isFinite(next)
+              ? prev
+              : prev === null
+                ? next
+                : 0.9 * prev + 0.1 * next;
+          baseTrunkAngle = blend(baseTrunkAngle, trunkAngle);
+          if (isSquat && checkLandmarks(landmarks, [25, 26, 27, 28], visibilityThreshold)) {
+            const ankleW = Math.abs(floatPoints[28][0] - floatPoints[27][0]);
+            const kneeW = Math.abs(floatPoints[26][0] - floatPoints[25][0]);
+            if (ankleW > 10) baseKneeAnkleRatio = blend(baseKneeAnkleRatio, kneeW / ankleW);
+          } else if (!isSquat) {
+            baseSecondaryAngle = blend(baseSecondaryAngle, activeSecondary);
+          }
+          const shLOkBase = checkLandmarks(landmarks, [11], visibilityThreshold);
+          const shROkBase = checkLandmarks(landmarks, [12], visibilityThreshold);
+          const hpLOkBase = checkLandmarks(landmarks, [23], visibilityThreshold);
+          const hpROkBase = checkLandmarks(landmarks, [24], visibilityThreshold);
+          const tLen =
+            shLOkBase && shROkBase && hpLOkBase && hpROkBase
+              ? Math.max(
+                  1,
+                  Math.hypot(
+                    (floatPoints[11][0] + floatPoints[12][0]) / 2 -
+                      (floatPoints[23][0] + floatPoints[24][0]) / 2,
+                    (floatPoints[11][1] + floatPoints[12][1]) / 2 -
+                      (floatPoints[23][1] + floatPoints[24][1]) / 2
+                  )
+                )
+              : shLOkBase && hpLOkBase
+                ? Math.max(1, Math.hypot(floatPoints[11][0] - floatPoints[23][0], floatPoints[11][1] - floatPoints[23][1]))
+                : shROkBase && hpROkBase
+                  ? Math.max(1, Math.hypot(floatPoints[12][0] - floatPoints[24][0], floatPoints[12][1] - floatPoints[24][1]))
+                  : 0;
+          if (tLen > 1) {
+            if (checkLandmarks(landmarks, [7, 11], 0.4) && floatPoints[11][1] > floatPoints[7][1]) {
+              baseLeftEarShRatio = blend(baseLeftEarShRatio, (floatPoints[11][1] - floatPoints[7][1]) / tLen);
+            }
+            if (checkLandmarks(landmarks, [8, 12], 0.4) && floatPoints[12][1] > floatPoints[8][1]) {
+              baseRightEarShRatio = blend(baseRightEarShRatio, (floatPoints[12][1] - floatPoints[8][1]) / tLen);
+            }
+          }
+        }
+
+        // Smooth angular velocity (°/s) for momentum detection
+        if (activePrimary !== null && prevPrimaryAngle !== null && prevPrimaryTimeMs !== null) {
+          const dtSec = clamp((nowMs - prevPrimaryTimeMs) / 1000, 0.015, 0.5);
+          const instSpeed = Math.abs(activePrimary - prevPrimaryAngle) / dtSec;
+          smoothedSpeedDegPerSec = 0.72 * smoothedSpeedDegPerSec + 0.28 * instSpeed;
+        }
+        prevPrimaryAngle = activePrimary;
+        prevPrimaryTimeMs = nowMs;
+
+        const extraIssues = detectExtraCompensations({
+          exerciseName: activeExercise,
+          landmarks,
+          floatPoints,
+          worldLandmarks,
+          selectedSide,
+          activePrimary,
+          phase,
+          effectiveView,
+          visibilityThreshold,
+          angularSpeedDegPerSec: smoothedSpeedDegPerSec,
+          baseline: {
+            leftEarShRatio: baseLeftEarShRatio,
+            rightEarShRatio: baseRightEarShRatio,
+            kneeAnkleRatio: baseKneeAnkleRatio,
+          },
+        });
+
+        const baseIssues = detectSquatCompensations({
           leftKneeAngle: leftPrimary,
           rightKneeAngle: rightPrimary,
           trunkAngle,
@@ -1805,7 +2550,8 @@ export function createFrameAnalyzer({
           squatState: phase,
           hipDropRatio,
         });
-        compensationIssues = debounceIssues(rawIssues);
+        const rawIssues = [...new Set([...baseIssues, ...extraIssues])];
+        compensationIssues = prioritizeIssues(debounceIssues(rawIssues));
         leaningWithoutSquat =
           compensationIssues.includes("Hip Hinge (Bend Knees)") ||
           (phase === "STANDING" && compensationIssues.includes("Excessive Forward Lean"));
@@ -1824,15 +2570,83 @@ export function createFrameAnalyzer({
           ? "Drop your hips & bend knees (avoid leaning)"
           : getSquatFeedback(activePrimary, phase);
       } else {
-        const rawIssues = rehabAnalyzer.detectCompensations({
+        // Update resting posture baseline while upright at rest
+        if (phase === "READY" && (trunkAngle === null || trunkAngle <= 20)) {
+          const blend = (prev, next) =>
+            next === null || !Number.isFinite(next)
+              ? prev
+              : prev === null
+                ? next
+                : 0.9 * prev + 0.1 * next;
+          baseTrunkAngle = blend(baseTrunkAngle, trunkAngle);
+          baseSecondaryAngle = blend(baseSecondaryAngle, activeSecondary);
+          const shLOkBase = checkLandmarks(landmarks, [11], visibilityThreshold);
+          const shROkBase = checkLandmarks(landmarks, [12], visibilityThreshold);
+          const hpLOkBase = checkLandmarks(landmarks, [23], visibilityThreshold);
+          const hpROkBase = checkLandmarks(landmarks, [24], visibilityThreshold);
+          const tLen =
+            shLOkBase && shROkBase && hpLOkBase && hpROkBase
+              ? Math.max(
+                  1,
+                  Math.hypot(
+                    (floatPoints[11][0] + floatPoints[12][0]) / 2 -
+                      (floatPoints[23][0] + floatPoints[24][0]) / 2,
+                    (floatPoints[11][1] + floatPoints[12][1]) / 2 -
+                      (floatPoints[23][1] + floatPoints[24][1]) / 2
+                  )
+                )
+              : shLOkBase && hpLOkBase
+                ? Math.max(1, Math.hypot(floatPoints[11][0] - floatPoints[23][0], floatPoints[11][1] - floatPoints[23][1]))
+                : shROkBase && hpROkBase
+                  ? Math.max(1, Math.hypot(floatPoints[12][0] - floatPoints[24][0], floatPoints[12][1] - floatPoints[24][1]))
+                  : 0;
+          if (tLen > 1) {
+            if (checkLandmarks(landmarks, [7, 11], 0.4) && floatPoints[11][1] > floatPoints[7][1]) {
+              baseLeftEarShRatio = blend(baseLeftEarShRatio, (floatPoints[11][1] - floatPoints[7][1]) / tLen);
+            }
+            if (checkLandmarks(landmarks, [8, 12], 0.4) && floatPoints[12][1] > floatPoints[8][1]) {
+              baseRightEarShRatio = blend(baseRightEarShRatio, (floatPoints[12][1] - floatPoints[8][1]) / tLen);
+            }
+          }
+        }
+
+        if (activePrimary !== null && prevPrimaryAngle !== null && prevPrimaryTimeMs !== null) {
+          const dtSec = clamp((nowMs - prevPrimaryTimeMs) / 1000, 0.015, 0.5);
+          const instSpeed = Math.abs(activePrimary - prevPrimaryAngle) / dtSec;
+          smoothedSpeedDegPerSec = 0.72 * smoothedSpeedDegPerSec + 0.28 * instSpeed;
+        }
+        prevPrimaryAngle = activePrimary;
+        prevPrimaryTimeMs = nowMs;
+
+        const baseIssues = rehabAnalyzer.detectCompensations({
           leftPrimary,
           rightPrimary,
           activePrimary,
           activeSecondary,
           backAngle: trunkAngle,
+          baseBackAngle: baseTrunkAngle,
+          baseSecondaryAngle,
           currentState: phase,
         });
-        compensationIssues = debounceIssues(rawIssues);
+        const extraIssues = detectExtraCompensations({
+          exerciseName: activeExercise,
+          landmarks,
+          floatPoints,
+          worldLandmarks,
+          selectedSide,
+          activePrimary,
+          phase,
+          effectiveView,
+          visibilityThreshold,
+          angularSpeedDegPerSec: smoothedSpeedDegPerSec,
+          baseline: {
+            leftEarShRatio: baseLeftEarShRatio,
+            rightEarShRatio: baseRightEarShRatio,
+            kneeAnkleRatio: baseKneeAnkleRatio,
+          },
+        });
+        const rawIssues = [...new Set([...baseIssues, ...extraIssues])];
+        compensationIssues = prioritizeIssues(debounceIssues(rawIssues));
 
         const updated = rehabAnalyzer.analyze({
           primaryAngle: activePrimary,
@@ -1875,6 +2689,18 @@ export function createFrameAnalyzer({
     const lastRep = allCompleted.length ? allCompleted[allCompleted.length - 1] : null;
     const setNumber = Math.min(targetSets, Math.floor(totalRepsRecorded / targetReps) + 1);
     const repsInSet = totalRepsRecorded % targetReps;
+    const priorityIssue = compensationIssues[0] || null;
+    const priorityCue = priorityIssue ? ISSUE_META[priorityIssue]?.cue || priorityIssue : null;
+    const faultZones = [...new Set(compensationIssues.map((i) => ISSUE_META[i]?.zone).filter(Boolean))];
+    const baselineReady = !frontCalibrating && (baseTrunkAngle !== null || frontEstimator.isCalibrated());
+    const formChecklist = buildFormChecklist({
+      exerciseName: activeExercise,
+      isConfident: isConfident && !frontCalibrating,
+      activeIssues: compensationIssues,
+      trunkAngle,
+      activeSecondary,
+      angularSpeedDegPerSec: smoothedSpeedDegPerSec,
+    });
 
     return {
       poseDetected: true,
@@ -1905,6 +2731,17 @@ export function createFrameAnalyzer({
       leftSecConfident,
       rightSecConfident,
       compensationIssues,
+      priorityIssue,
+      priorityCue,
+      faultZones,
+      angularSpeedDegPerSec: Math.round(smoothedSpeedDegPerSec),
+      baselineReady,
+      readiness: {
+        poseDetected: true,
+        bodyFramed: isConfident,
+        baselineReady,
+      },
+      formChecklist,
       leaningWithoutSquat,
       feedbackText,
       newRepMetric,
@@ -1923,7 +2760,7 @@ export function createFrameAnalyzer({
 }
 
 /**
- * Browser Web Speech API port of Darshan's voice_coach.py.
+ * Browser Web Speech API voice coach for live exercise cues and rep counts.
  */
 export function createVoiceCoach({
   enabled = true,
@@ -2001,10 +2838,10 @@ export function createVoiceCoach({
       return speak("Ready. Begin when set.", "ready", { force: true, nowMs });
     }
 
-    if (frame.compensationIssues.length > 0) {
-      const issue = frame.compensationIssues[0];
-      const prompt = ISSUE_PROMPTS[issue] || issue;
-      return speak(prompt, `issue_${issue}`, { nowMs });
+    const topIssue = frame.priorityIssue || frame.compensationIssues[0];
+    if (topIssue) {
+      const prompt = ISSUE_PROMPTS[topIssue] || topIssue;
+      return speak(prompt, `issue_${topIssue}`, { nowMs });
     }
 
     if (frame.leaningWithoutSquat) {
